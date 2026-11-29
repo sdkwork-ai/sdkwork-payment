@@ -320,7 +320,11 @@ fn filtered_order_clause(sort: Option<&str>, allowed: &[&'static str], default: 
 
 /// Binds one optional text filter value if present, returning the bind.
 fn optional_filter_bind(value: &Option<String>) -> Option<String> {
-    value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned)
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -898,7 +902,11 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 ) account
                 {} LIMIT ${next_index} OFFSET ${offset_index}
                 "#,
-                filtered_order_clause(query.sort.as_deref(), &["created_at", "status", "provider_code"], "created_at DESC, id DESC"),
+                filtered_order_clause(
+                    query.sort.as_deref(),
+                    &["created_at", "status", "provider_code"],
+                    "created_at DESC, id DESC"
+                ),
                 next_index = next_index,
                 offset_index = next_index + 1,
             );
@@ -915,7 +923,11 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 .bind(query.offset)
                 .fetch_all(&self.pool)
                 .await
-                .map_err(|error| CommerceServiceError::storage(format!("failed to list provider accounts: {error}")))?;
+                .map_err(|error| {
+                    CommerceServiceError::storage(format!(
+                        "failed to list provider accounts: {error}"
+                    ))
+                })?;
             let total_items = pg_total_count(&rows);
             let items = rows
                 .iter()
@@ -1645,9 +1657,10 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             // statement with a parameter-count mismatch.
             let mut next_index = 3usize;
             let mut where_extra = String::new();
-            for (present, column) in
-                [(status.is_some(), "status"), (channel_id.is_some(), "channel_id")]
-            {
+            for (present, column) in [
+                (status.is_some(), "status"),
+                (channel_id.is_some(), "channel_id"),
+            ] {
                 if present {
                     let index = next_index;
                     next_index += 1;
@@ -1696,7 +1709,9 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 .bind(query.offset)
                 .fetch_all(&self.pool)
                 .await
-                .map_err(|error| CommerceServiceError::storage(format!("failed to list route rules: {error}")))?;
+                .map_err(|error| {
+                    CommerceServiceError::storage(format!("failed to list route rules: {error}"))
+                })?;
             let total_items = pg_total_count(&rows);
             let items = rows.iter().map(map_route_rule_pg).collect();
             Ok(BackendJsonListPage { items, total_items })
@@ -1889,16 +1904,17 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
         query: CheckoutSceneQuery,
     ) -> CommerceBackendPaymentAdminFuture<'a, serde_json::Value> {
         Box::pin(async move {
-            let resolved = sdkwork_payment_repository_sqlx::resolve_checkout_scene_product_postgres(
-                &self.pool,
-                &scope.tenant_id,
-                scope.organization_id.as_deref(),
-                &query.scene,
-                &query.app_architecture,
-                &query.os_family,
-                &query.payment_method,
-            )
-            .await?;
+            let resolved =
+                sdkwork_payment_repository_sqlx::resolve_checkout_scene_product_postgres(
+                    &self.pool,
+                    &scope.tenant_id,
+                    scope.organization_id.as_deref(),
+                    &query.scene,
+                    &query.app_architecture,
+                    &query.os_family,
+                    &query.payment_method,
+                )
+                .await?;
             Ok(match resolved {
                 Some(product) => serde_json::json!({
                     "configured": true,
@@ -1914,7 +1930,8 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 }),
             })
         })
-    }    fn list_audit_events<'a>(
+    }
+    fn list_audit_events<'a>(
         &'a self,
         query: BackendTenantListQuery,
     ) -> CommerceBackendPaymentAdminFuture<'a, BackendJsonListPage> {
@@ -1923,20 +1940,20 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             let items = sdkwork_payment_repository_sqlx::list_admin_audit_events_postgres(
                 &self.pool,
                 &query.scope.tenant_id,
+                query.scope.organization_id.as_deref(),
                 limit,
             )
             .await?;
             let total_items = sdkwork_payment_repository_sqlx::count_admin_audit_events_postgres(
                 &self.pool,
                 &query.scope.tenant_id,
+                query.scope.organization_id.as_deref(),
             )
             .await?;
-            Ok(BackendJsonListPage {
-                items,
-                total_items,
-            })
+            Ok(BackendJsonListPage { items, total_items })
         })
-    }    fn list_notify_domains<'a>(
+    }
+    fn list_notify_domains<'a>(
         &'a self,
         query: BackendTenantListQuery,
     ) -> CommerceBackendPaymentAdminFuture<'a, BackendJsonListPage> {
@@ -1956,9 +1973,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             let items = page
                 .items
                 .into_iter()
-                .map(|domain| {
-                    serde_json::to_value(domain).unwrap_or(serde_json::Value::Null)
-                })
+                .map(|domain| serde_json::to_value(domain).unwrap_or(serde_json::Value::Null))
                 .collect::<Vec<_>>();
             Ok(BackendJsonListPage {
                 total_items: page.total_items,
@@ -2053,8 +2068,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 idempotency_key: payload.idempotency_key,
             };
             let setting = sdkwork_payment_repository_sqlx::upsert_payment_domain_setting_postgres(
-                &self.pool,
-                command,
+                &self.pool, command,
             )
             .await
             .map_err(|error| {
@@ -2143,17 +2157,16 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
         revealed_by: String,
     ) -> CommerceBackendPaymentAdminFuture<'a, serde_json::Value> {
         Box::pin(async move {
-            let revealed =
-                sdkwork_payment_repository_sqlx::reveal_cashier_token_secret_postgres(
-                    &self.pool,
-                    &scope.tenant_id,
-                )
-                .await
-                .map_err(|error| {
-                    CommerceServiceError::storage(format!(
-                        "failed to reveal cashier token signing secret: {error:?}"
-                    ))
-                })?;
+            let revealed = sdkwork_payment_repository_sqlx::reveal_cashier_token_secret_postgres(
+                &self.pool,
+                &scope.tenant_id,
+            )
+            .await
+            .map_err(|error| {
+                CommerceServiceError::storage(format!(
+                    "failed to reveal cashier token signing secret: {error:?}"
+                ))
+            })?;
             // Audit the reveal itself: reading a signing key is a privileged act,
             // and the operator id is the only durable trace of who did it.
             tracing::info!(
@@ -2252,7 +2265,11 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                   AND deleted_at IS NULL{where_extra}
                 {} LIMIT ${next_index} OFFSET ${offset_index}
                 "#,
-                filtered_order_clause(query.sort.as_deref(), &["created_at", "status", "provider_code"], "created_at DESC, id DESC"),
+                filtered_order_clause(
+                    query.sort.as_deref(),
+                    &["created_at", "status", "provider_code"],
+                    "created_at DESC, id DESC"
+                ),
                 next_index = next_index,
                 offset_index = next_index + 1,
             );
@@ -2271,7 +2288,9 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 .bind(query.offset)
                 .fetch_all(&self.pool)
                 .await
-                .map_err(|error| CommerceServiceError::storage(format!("failed to list attempts: {error}")))?;
+                .map_err(|error| {
+                    CommerceServiceError::storage(format!("failed to list attempts: {error}"))
+                })?;
             let total_items = pg_total_count(&rows);
             let items = rows.iter().map(map_attempt_pg).collect();
             Ok(BackendJsonListPage { items, total_items })
@@ -2321,7 +2340,11 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                   AND (organization_id = CAST($2 AS TEXT) OR (organization_id = '0' AND $2::text IS NULL)){where_extra}
                 {} LIMIT ${next_index} OFFSET ${offset_index}
                 "#,
-                filtered_order_clause(query.sort.as_deref(), &["received_at", "status", "provider_code"], "received_at DESC, id DESC"),
+                filtered_order_clause(
+                    query.sort.as_deref(),
+                    &["received_at", "status", "provider_code"],
+                    "received_at DESC, id DESC"
+                ),
                 next_index = next_index,
                 offset_index = next_index + 1,
             );
@@ -2340,7 +2363,9 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 .bind(query.offset)
                 .fetch_all(&self.pool)
                 .await
-                .map_err(|error| CommerceServiceError::storage(format!("failed to list webhook events: {error}")))?;
+                .map_err(|error| {
+                    CommerceServiceError::storage(format!("failed to list webhook events: {error}"))
+                })?;
             let total_items = pg_total_count(&rows);
             let items = rows.iter().map(map_webhook_event_pg).collect();
             Ok(BackendJsonListPage { items, total_items })
@@ -2417,7 +2442,11 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                   AND deleted_at IS NULL{where_extra}
                 {} LIMIT ${next_index} OFFSET ${offset_index}
                 "#,
-                filtered_order_clause(query.sort.as_deref(), &["created_at", "status", "provider_code"], "created_at DESC, id DESC"),
+                filtered_order_clause(
+                    query.sort.as_deref(),
+                    &["created_at", "status", "provider_code"],
+                    "created_at DESC, id DESC"
+                ),
                 next_index = next_index,
                 offset_index = next_index + 1,
             );
@@ -2434,7 +2463,11 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 .bind(query.offset)
                 .fetch_all(&self.pool)
                 .await
-                .map_err(|error| CommerceServiceError::storage(format!("failed to list reconciliation runs: {error}")))?;
+                .map_err(|error| {
+                    CommerceServiceError::storage(format!(
+                        "failed to list reconciliation runs: {error}"
+                    ))
+                })?;
             let total_items = pg_total_count(&rows);
             let items = rows.iter().map(map_reconciliation_run_pg).collect();
             Ok(BackendJsonListPage { items, total_items })
@@ -2563,7 +2596,10 @@ pub fn build_backend_payment_admin_router(
             "/backend/v3/api/payments/checkout_scene_policy/resolve",
             get(resolve_checkout_scene_policy),
         )
-        .route("/backend/v3/api/payments/audit_events", get(list_audit_events))
+        .route(
+            "/backend/v3/api/payments/audit_events",
+            get(list_audit_events),
+        )
         .route("/backend/v3/api/payments/attempts", get(list_attempts))
         .route(
             "/backend/v3/api/payments/webhook_events",
@@ -2637,12 +2673,7 @@ async fn create_method(
         Ok(value) => value,
         Err(response) => return response,
     };
-    let status = match require_admin_status(
-        ctx,
-        body.status,
-        "status",
-        ADMIN_ACTIVE_STATUSES,
-    ) {
+    let status = match require_admin_status(ctx, body.status, "status", ADMIN_ACTIVE_STATUSES) {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -2707,12 +2738,7 @@ async fn update_method(
         method_key,
         display_name,
         provider_code,
-        status: match require_admin_status(
-            ctx,
-            body.status,
-            "status",
-            ADMIN_ACTIVE_STATUSES,
-        ) {
+        status: match require_admin_status(ctx, body.status, "status", ADMIN_ACTIVE_STATUSES) {
             Ok(value) => value,
             Err(response) => return response,
         },
@@ -2920,7 +2946,8 @@ async fn upsert_provider_account_inner(
     };
     if let Err(response) = validate_admin_environment(ctx, environment.as_deref()) {
         return response;
-    }    if let Err(response) = validate_admin_account_mode(ctx, body.account_mode.as_deref()) {
+    }
+    if let Err(response) = validate_admin_account_mode(ctx, body.account_mode.as_deref()) {
         return response;
     }
 
@@ -3185,12 +3212,7 @@ async fn upsert_channel_inner(
         scene_code,
         currency_code,
         country_code,
-        status: match require_admin_status(
-            ctx,
-            body.status,
-            "status",
-            ADMIN_ACTIVE_STATUSES,
-        ) {
+        status: match require_admin_status(ctx, body.status, "status", ADMIN_ACTIVE_STATUSES) {
             Ok(value) => value,
             Err(response) => return response,
         },
@@ -3339,12 +3361,7 @@ async fn upsert_route_rule_inner(
         user_segment: body.user_segment,
         risk_level: body.risk_level,
         channel_id,
-        status: match require_admin_status(
-            ctx,
-            body.status,
-            "status",
-            ADMIN_ACTIVE_STATUSES,
-        ) {
+        status: match require_admin_status(ctx, body.status, "status", ADMIN_ACTIVE_STATUSES) {
             Ok(value) => value,
             Err(response) => return response,
         },
@@ -3406,11 +3423,9 @@ async fn list_checkout_scene_policies(
             let total = items.len() as i64;
             success_list(ctx, items, total, page_params)
         }
-        Err(error) => backend_payment_error_response(
-            ctx,
-            "checkout scene policy list is unavailable",
-            error,
-        ),
+        Err(error) => {
+            backend_payment_error_response(ctx, "checkout scene policy list is unavailable", error)
+        }
     }
 }
 
@@ -3445,12 +3460,7 @@ async fn upsert_checkout_scene_policy(
         Ok(value) => value,
         Err(response) => return response,
     };
-    let status = match require_admin_status(
-        ctx,
-        body.status,
-        "status",
-        &["active", "inactive"],
-    ) {
+    let status = match require_admin_status(ctx, body.status, "status", &["active", "inactive"]) {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3478,11 +3488,9 @@ async fn upsert_checkout_scene_policy(
         .await
     {
         Ok(item) => success_item(ctx, item),
-        Err(error) => backend_payment_error_response(
-            ctx,
-            "checkout scene policy save failed",
-            error,
-        ),
+        Err(error) => {
+            backend_payment_error_response(ctx, "checkout scene policy save failed", error)
+        }
     }
 }
 
@@ -3524,11 +3532,9 @@ async fn resolve_checkout_scene_policy(
         .await
     {
         Ok(item) => success_item(ctx, item),
-        Err(error) => backend_payment_error_response(
-            ctx,
-            "checkout scene policy resolution failed",
-            error,
-        ),
+        Err(error) => {
+            backend_payment_error_response(ctx, "checkout scene policy resolution failed", error)
+        }
     }
 }
 
@@ -3669,12 +3675,16 @@ async fn update_payment_domain_setting(
         Ok(subject) => subject,
         Err(message) => return unauthorized_response(ctx, message),
     };
-    let write_headers =
-        match validate_backend_write_payload(ctx, &headers, "payment-domain-setting-upsert", &body, "pd")
-        {
-            Ok(headers) => headers,
-            Err(response) => return response,
-        };
+    let write_headers = match validate_backend_write_payload(
+        ctx,
+        &headers,
+        "payment-domain-setting-upsert",
+        &body,
+        "pd",
+    ) {
+        Ok(headers) => headers,
+        Err(response) => return response,
+    };
     let payload = BackendPaymentDomainSettingPayload {
         tenant_id: subject.tenant_id,
         organization_id: subject.organization_id,
@@ -3907,12 +3917,8 @@ async fn upsert_notify_domain_inner(
         hostname: body.hostname,
         port: body.port,
         is_default: body.is_default.unwrap_or(false),
-        status: match require_admin_status(
-            ctx,
-            body.status,
-            "status",
-            ADMIN_NOTIFY_DOMAIN_STATUSES,
-        ) {
+        status: match require_admin_status(ctx, body.status, "status", ADMIN_NOTIFY_DOMAIN_STATUSES)
+        {
             Ok(value) => value,
             Err(response) => return response,
         },
@@ -4310,7 +4316,10 @@ fn validate_admin_account_mode(
     if matches!(value.to_ascii_lowercase().as_str(), "direct" | "partner") {
         return Ok(());
     }
-    Err(validation(ctx, "accountMode must be one of direct, partner"))
+    Err(validation(
+        ctx,
+        "accountMode must be one of direct, partner",
+    ))
 }
 fn validate_admin_environment(
     ctx: Option<&WebRequestContext>,
@@ -4581,8 +4590,9 @@ mod generated_account_no_tests {
         // Cipher installed: the write proceeds.
         assert!(super::credential_cipher_required_error(true, &["primary_secret"]).is_none());
         // Cipher missing: a 503 with an actionable message, not a generic 500.
-        let error = super::credential_cipher_required_error(false, &["primary_secret", "certificate"])
-            .expect("a credential write must be refused without a cipher");
+        let error =
+            super::credential_cipher_required_error(false, &["primary_secret", "certificate"])
+                .expect("a credential write must be refused without a cipher");
         assert_eq!(
             "payment credential encryption is not configured on this host; install the credential cipher before saving secrets",
             error.message()
@@ -4607,16 +4617,47 @@ mod generated_account_no_tests {
     fn admin_status_is_bounded_by_its_vocabulary() {
         // A typo must answer 400 with the accepted values, not become a 500 from
         // the table's CHECK constraint.
-        assert!(super::require_admin_status(None, Some("ACTIVE".to_owned()), "status", &["active", "inactive"]).is_ok());
-        assert!(super::require_admin_status(None, Some(" inactive ".to_owned()), "status", &["active", "inactive"]).is_ok());
+        assert!(super::require_admin_status(
+            None,
+            Some("ACTIVE".to_owned()),
+            "status",
+            &["active", "inactive"]
+        )
+        .is_ok());
+        assert!(super::require_admin_status(
+            None,
+            Some(" inactive ".to_owned()),
+            "status",
+            &["active", "inactive"]
+        )
+        .is_ok());
         // Create defaults to active.
         assert_eq!(
-            super::require_admin_status(None, None, "status", &["active", "inactive"]).expect("default"),
+            super::require_admin_status(None, None, "status", &["active", "inactive"])
+                .expect("default"),
             "active"
         );
-        assert!(super::require_admin_status(None, Some("enabled".to_owned()), "status", super::ADMIN_ACTIVE_STATUSES).is_err());
+        assert!(super::require_admin_status(
+            None,
+            Some("enabled".to_owned()),
+            "status",
+            super::ADMIN_ACTIVE_STATUSES
+        )
+        .is_err());
         // `deprecated` is legitimate in the table; `disabled` is not.
-        assert!(super::require_admin_status(None, Some("deprecated".to_owned()), "status", super::ADMIN_ACTIVE_STATUSES).is_ok());
-        assert!(super::require_admin_status(None, Some("disabled".to_owned()), "status", super::ADMIN_ACTIVE_STATUSES).is_err());
+        assert!(super::require_admin_status(
+            None,
+            Some("deprecated".to_owned()),
+            "status",
+            super::ADMIN_ACTIVE_STATUSES
+        )
+        .is_ok());
+        assert!(super::require_admin_status(
+            None,
+            Some("disabled".to_owned()),
+            "status",
+            super::ADMIN_ACTIVE_STATUSES
+        )
+        .is_err());
     }
 }

@@ -105,22 +105,20 @@ pub async fn replay_stored_webhook_event_postgres(
     // Re-application re-validates the stored provider payload so a
     // tampered-at-rest or previously-unchecked amount cannot settle on
     // replay either.
-    let notified_amount = payload
-        .get("providerPayload")
-        .and_then(|provider_payload| {
-            crate::webhook_amount::extract_notified_payment_amount(
-                &provider_code,
-                provider_payload,
-            )
-        });
-    let applied_status = crate::postgres_webhook_ingestion::apply_webhook_payment_status_postgres(
-        &mut tx,
-        identity,
-        stored.payment_status.as_deref(),
-        &now,
-        notified_amount.as_ref(),
-    )
-    .await?;
+    let notified_amount = crate::webhook_amount::extract_notified_payment_amount(
+        &provider_code,
+        &stored.provider_payload,
+    );
+    let applied_status =
+        crate::postgres_webhook_ingestion::apply_webhook_payment_status_with_source_postgres(
+            &mut tx,
+            identity,
+            stored.payment_status.as_deref(),
+            &now,
+            notified_amount.as_ref(),
+            stored.settlement_source,
+        )
+        .await?;
     if let Some(reason) = applied_status.rejected_reason.as_deref() {
         return Err(CommerceServiceError::conflict(format!(
             "stored webhook replay refused settlement: {reason}"

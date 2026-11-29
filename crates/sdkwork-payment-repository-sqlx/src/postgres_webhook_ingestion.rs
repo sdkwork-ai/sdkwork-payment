@@ -6,8 +6,8 @@ use crate::shared::{current_timestamp_string, store_error, string_cell};
 use crate::webhook_event_payload::{
     build_stored_webhook_payload, parse_stored_webhook_payload, provider_scoped_webhook_event_id,
     validate_stored_webhook_scope, webhook_event_storage_id, StoredWebhookPayload,
-    WebhookEventInsert, WebhookEventPayloadInput, WEBHOOK_EVENT_STATUS_FAILED,
-    WEBHOOK_EVENT_STATUS_PROCESSED, WEBHOOK_EVENT_STATUS_QUEUED,
+    WebhookEventInsert, WebhookEventPayloadInput, WebhookSettlementSource,
+    WEBHOOK_EVENT_STATUS_FAILED, WEBHOOK_EVENT_STATUS_PROCESSED, WEBHOOK_EVENT_STATUS_QUEUED,
 };
 use crate::webhook_status::map_provider_payment_status;
 use sdkwork_contract_service::CommerceServiceError;
@@ -37,6 +37,9 @@ pub struct IngestProviderWebhookOutcome {
     /// without re-entering settlement.
     pub applied_status: Option<String>,
     pub applied: bool,
+    /// Settlement-integrity refusal, including missing or mismatched provider
+    /// amount/currency facts. No payment transition occurs when this is set.
+    pub rejected_reason: Option<String>,
     pub payment_attempt_context: Option<PaymentWebhookAttemptContext>,
 }
 
@@ -118,6 +121,7 @@ pub fn empty_ingest_outcome(
         payment_attempt_id: None,
         applied_status: None,
         applied: false,
+        rejected_reason: None,
         payment_attempt_context: None,
     }
 }
@@ -151,9 +155,53 @@ pub(crate) async fn persist_webhook_event_postgres(
     .map_err(|error| store_error("failed to insert webhook event", error))?;
     Ok(result.rows_affected() == 1)
 }
+/// Ingests a genuine provider notification or provider status-query result.
+/// Successful provider events must carry matching amount and currency facts.
 pub async fn ingest_provider_webhook_postgres(
     pool: &Pool<Postgres>,
     command: IngestProviderWebhookCommand,
+) -> Result<IngestProviderWebhookOutcome, CommerceServiceError> {
+    ingest_provider_webhook_with_source_postgres(pool, command, WebhookSettlementSource::Provider)
+        .await
+}
+
+/// Ingests a server-created development/test event after its caller has proved
+/// the internal sandbox authorization boundary. This is intentionally a
+/// separate entrypoint: provider payload flags cannot opt into trusted
+/// synthetic settlement, and the provenance is persisted for safe replay.
+pub async fn ingest_internal_synthetic_provider_webhook_postgres(
+    pool: &Pool<Postgres>,
+    command: IngestProviderWebhookCommand,
+) -> Result<IngestProviderWebhookOutcome, CommerceServiceError> {
+    ingest_provider_webhook_with_source_postgres(
+        pool,
+        command,
+        WebhookSettlementSource::InternalSynthetic,
+    )
+    .await
+}
+
+/// Re-enters order settlement after a crash window in which the payment
+/// attempt was settled but the order confirmation did not run. This entrypoint
+/// is only for recovery/reconciliation callers holding the exact persisted
+/// amount/currency, and the attempt must already be succeeded; it must never be
+/// used for provider webhook verification.
+pub async fn ingest_internal_converged_provider_webhook_postgres(
+    pool: &Pool<Postgres>,
+    command: IngestProviderWebhookCommand,
+) -> Result<IngestProviderWebhookOutcome, CommerceServiceError> {
+    ingest_provider_webhook_with_source_postgres(
+        pool,
+        command,
+        WebhookSettlementSource::InternalConverged,
+    )
+    .await
+}
+
+async fn ingest_provider_webhook_with_source_postgres(
+    pool: &Pool<Postgres>,
+    command: IngestProviderWebhookCommand,
+    settlement_source: WebhookSettlementSource,
 ) -> Result<IngestProviderWebhookOutcome, CommerceServiceError> {
     let provider_code = command.provider_code.trim().to_ascii_lowercase();
     if provider_code.is_empty() {
@@ -238,6 +286,7 @@ pub async fn ingest_provider_webhook_postgres(
         out_trade_no,
         payment_status: command.payment_status.as_deref(),
         provider_payload: &command.payload,
+        settlement_source,
         attempt_identity: attempt_identity.as_ref(),
         unmatched_reason,
     })?;
@@ -259,8 +308,13 @@ pub async fn ingest_provider_webhook_postgres(
         now: &now,
     };
     let inserted = persist_webhook_event_postgres(&mut tx, &insert).await?;
-    let (attempt_identity, payment_status) = if inserted {
-        (attempt_identity, command.payment_status.clone())
+    let (attempt_identity, payment_status, stored_source, stored_payload) = if inserted {
+        (
+            attempt_identity,
+            command.payment_status.clone(),
+            settlement_source,
+            command.payload.clone(),
+        )
     } else {
         let stored = load_existing_webhook_event_postgres(
             &mut tx,
@@ -269,7 +323,17 @@ pub async fn ingest_provider_webhook_postgres(
             &provider_scoped_event_id,
         )
         .await?;
-        (stored.attempt_identity, stored.payment_status)
+        if stored.settlement_source != settlement_source {
+            return Err(CommerceServiceError::conflict(
+                "webhook idempotency identity conflicts with another settlement source",
+            ));
+        }
+        (
+            stored.attempt_identity,
+            stored.payment_status,
+            stored.settlement_source,
+            stored.provider_payload,
+        )
     };
     let Some(attempt_identity) = attempt_identity else {
         tx.commit()
@@ -277,20 +341,17 @@ pub async fn ingest_provider_webhook_postgres(
             .map_err(|error| store_error("failed to commit unmatched webhook event", error))?;
         return Ok(empty_ingest_outcome(internal_id, !inserted));
     };
-    // Provider notifications carry the charge amount; a recognized amount
-    // that disagrees with the stored attempt must never settle the payment
-    // (webhook_amount module docs). Extraction returns None for payload
-    // shapes without amounts, keeping synthetic/sandbox events unchanged.
-    let notified_amount = crate::webhook_amount::extract_notified_payment_amount(
-        &provider_code,
-        &command.payload,
-    );
-    let applied_payment_status = apply_webhook_payment_status_postgres(
+    // A duplicate delivery is validated against the original server-persisted
+    // provider payload, never against replacement fields in the duplicate.
+    let notified_amount =
+        crate::webhook_amount::extract_notified_payment_amount(&provider_code, &stored_payload);
+    let applied_payment_status = apply_webhook_payment_status_with_source_postgres(
         &mut tx,
         &attempt_identity,
         payment_status.as_deref(),
         &now,
         notified_amount.as_ref(),
+        stored_source,
     )
     .await?;
     let applied_status = applied_payment_status.status.clone();
@@ -312,13 +373,12 @@ pub async fn ingest_provider_webhook_postgres(
     } else {
         None
     };
-    // A settlement refused for an integrity reason (amount/currency
-    // mismatch) is recorded as a failed event with the reason, so the
-    // provider is acked without a retry loop while the payload stays
-    // available for forensics and manual replay.
+    // Missing/mismatched settlement facts are terminal integrity refusals.
+    // `dead` keeps them out of the automatic replay queue while preserving the
+    // payload and reason for operator forensics and explicit manual replay.
     let (event_final_status, event_last_error) =
         if let Some(reason) = applied_payment_status.rejected_reason.as_deref() {
-            (WEBHOOK_EVENT_STATUS_FAILED, Some(reason))
+            (REJECTED_WEBHOOK_STATUS, Some(reason))
         } else {
             (WEBHOOK_EVENT_STATUS_PROCESSED, None)
         };
@@ -350,6 +410,7 @@ pub async fn ingest_provider_webhook_postgres(
         payment_attempt_id,
         applied_status,
         applied,
+        rejected_reason: applied_payment_status.rejected_reason,
         payment_attempt_context,
     })
 }
@@ -398,9 +459,9 @@ pub(crate) async fn load_existing_webhook_event_postgres(
 /// whether the webhook actually transitioned the payment. `applied=false`
 /// marks a terminal-conflict ack (the webhook status conflicts with an
 /// already-terminal state and nothing changed). `rejected_reason` is set when
-/// settlement was refused for an integrity reason (e.g. the notification
-/// amount does not match the stored attempt amount): the event must be
-/// recorded as failed for forensics instead of acked as processed.
+/// settlement was refused for an integrity reason (e.g. missing or mismatched
+/// notification amount/currency): the event is recorded as terminal `dead`
+/// for forensics instead of acked as processed or queued for automatic replay.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct AppliedPaymentStatus {
     pub status: Option<String>,
@@ -430,12 +491,93 @@ fn webhook_transition_allowed(current: &str, target: &str) -> bool {
     crate::shared::ensure_payment_status_transition(current, target).is_ok()
 }
 
+fn validate_webhook_settlement_facts(
+    source: WebhookSettlementSource,
+    notified: Option<&crate::webhook_amount::NotifiedWebhookAmount>,
+    attempt_minor: i64,
+    attempt_currency: Option<&str>,
+) -> Option<AppliedPaymentStatus> {
+    let reject = |reason: String| {
+        Some(AppliedPaymentStatus {
+            status: Some("succeeded".to_owned()),
+            applied: false,
+            rejected_reason: Some(reason),
+        })
+    };
+    let Some(notified) = notified else {
+        return if source == WebhookSettlementSource::InternalSynthetic {
+            None
+        } else {
+            reject("payment_amount_missing: provider success notification has no amount".to_owned())
+        };
+    };
+    if notified.minor != attempt_minor {
+        return reject(format!(
+            "payment_amount_mismatch: notified {} != attempt {attempt_minor}",
+            notified.minor
+        ));
+    }
+    let notified_currency = notified
+        .currency
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if source != WebhookSettlementSource::InternalSynthetic {
+        let Some(notified_currency) = notified_currency else {
+            return reject(
+                "payment_currency_missing: provider or converged success notification has no currency"
+                    .to_owned(),
+            );
+        };
+        let Some(attempt_currency) = attempt_currency else {
+            return reject(
+                "payment_attempt_currency_missing: payment attempt has no currency".to_owned(),
+            );
+        };
+        if !notified_currency.eq_ignore_ascii_case(attempt_currency) {
+            return reject(format!(
+                "payment_currency_mismatch: notified {notified_currency} != attempt {attempt_currency}"
+            ));
+        }
+    } else if let (Some(notified_currency), Some(attempt_currency)) =
+        (notified_currency, attempt_currency)
+    {
+        // Trusted synthetic events may omit facts, but any facts they do carry
+        // must still describe the exact attempt.
+        if !notified_currency.eq_ignore_ascii_case(attempt_currency) {
+            return reject(format!(
+                "payment_currency_mismatch: notified {notified_currency} != attempt {attempt_currency}"
+            ));
+        }
+    }
+    None
+}
+
 pub async fn apply_webhook_payment_status_postgres(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     identity: &PaymentWebhookAttemptIdentity,
     payment_status: Option<&str>,
     now: &str,
     notified_amount: Option<&crate::webhook_amount::NotifiedWebhookAmount>,
+) -> Result<AppliedPaymentStatus, CommerceServiceError> {
+    apply_webhook_payment_status_with_source_postgres(
+        tx,
+        identity,
+        payment_status,
+        now,
+        notified_amount,
+        WebhookSettlementSource::Provider,
+    )
+    .await
+}
+
+pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    identity: &PaymentWebhookAttemptIdentity,
+    payment_status: Option<&str>,
+    now: &str,
+    notified_amount: Option<&crate::webhook_amount::NotifiedWebhookAmount>,
+    settlement_source: WebhookSettlementSource,
 ) -> Result<AppliedPaymentStatus, CommerceServiceError> {
     let row = sqlx::query(
         r#"
@@ -466,9 +608,7 @@ pub async fn apply_webhook_payment_status_postgres(
     .await
     .map_err(|error| store_error("failed to load exact payment attempt for webhook", error))?
     .ok_or_else(|| {
-        CommerceServiceError::conflict(
-            "stored webhook payment attempt identity no longer exists",
-        )
+        CommerceServiceError::conflict("stored webhook payment attempt identity no longer exists")
     })?;
     let attempt_id = string_cell(&row, "id");
     let payment_intent_id = string_cell(&row, "payment_intent_id");
@@ -491,61 +631,44 @@ pub async fn apply_webhook_payment_status_postgres(
             rejected_reason: None,
         });
     };
-    // Settlement integrity: a success notification that names a different
-    // amount (or currency) than the stored attempt must never confirm the
-    // payment. Signature checks prove the notification is genuine; this check
-    // proves it describes THIS charge. Unrecognized payloads (compensation
-    // synthetic events, sandbox injections) carry no amount and skip the
-    // check exactly as before.
+    if settlement_source == WebhookSettlementSource::InternalConverged
+        && (target_status != "succeeded"
+            || !string_cell(&row, "status").eq_ignore_ascii_case("succeeded"))
+    {
+        return Ok(AppliedPaymentStatus {
+            status: Some(target_status.to_owned()),
+            applied: false,
+            rejected_reason: Some(
+                "payment_convergence_rejected: attempt is not already succeeded".to_owned(),
+            ),
+        });
+    }
+    // Signature verification proves provider provenance; these facts prove the
+    // success describes THIS charge. Provider and converged successes fail
+    // closed when either fact is absent. Only the separate server-authorized
+    // synthetic ingestion path may omit both facts.
     if target_status == "succeeded" {
-        if let Some(notified) = notified_amount {
-            let attempt_amount_minor =
-                crate::shared::money_to_minor_units(&string_cell(&row, "amount"))?;
-            if notified.minor != attempt_amount_minor {
-                let notified_minor_value = notified.minor;
-                tracing::warn!(
-                    target = "payment.webhook.settlement",
-                    provider_code = %identity.provider_code,
-                    out_trade_no = %identity.out_trade_no,
-                    notified_minor = notified_minor_value,
-                    attempt_minor = attempt_amount_minor,
-                    "provider success notification amount does not match the payment attempt; refusing settlement"
-                );
-                return Ok(AppliedPaymentStatus {
-                    status: Some(target_status.to_owned()),
-                    applied: false,
-                    rejected_reason: Some(format!(
-                        "payment_amount_mismatch: notified {notified_minor_value} != attempt {attempt_amount_minor}"
-                    )),
-                });
-            }
-            let attempt_currency = row
-                .try_get::<Option<String>, _>("currency_code")
-                .ok()
-                .flatten()
-                .map(|value| value.trim().to_ascii_uppercase())
-                .filter(|value| !value.is_empty());
-            if let (Some(notified_currency), Some(attempt_currency)) =
-                (notified.currency.as_deref(), attempt_currency.as_deref())
-            {
-                if !notified_currency.eq_ignore_ascii_case(attempt_currency) {
-                    tracing::warn!(
-                        target = "payment.webhook.settlement",
-                        provider_code = %identity.provider_code,
-                        out_trade_no = %identity.out_trade_no,
-                        notified_currency = notified_currency,
-                        attempt_currency = attempt_currency,
-                        "provider success notification currency does not match the payment attempt; refusing settlement"
-                    );
-                    return Ok(AppliedPaymentStatus {
-                        status: Some(target_status.to_owned()),
-                        applied: false,
-                        rejected_reason: Some(format!(
-                            "payment_currency_mismatch: notified {notified_currency} != attempt {attempt_currency}"
-                        )),
-                    });
-                }
-            }
+        let attempt_amount_minor =
+            crate::shared::money_to_minor_units(&string_cell(&row, "amount"))?;
+        let attempt_currency = row
+            .try_get::<Option<String>, _>("currency_code")
+            .map_err(|error| store_error("failed to decode payment attempt currency", error))?
+            .map(|value| value.trim().to_ascii_uppercase())
+            .filter(|value| !value.is_empty());
+        if let Some(rejection) = validate_webhook_settlement_facts(
+            settlement_source,
+            notified_amount,
+            attempt_amount_minor,
+            attempt_currency.as_deref(),
+        ) {
+            tracing::warn!(
+                target = "payment.webhook.settlement",
+                provider_code = %identity.provider_code,
+                out_trade_no = %identity.out_trade_no,
+                rejected_reason = rejection.rejected_reason.as_deref().unwrap_or_default(),
+                "payment success notification failed settlement integrity validation"
+            );
+            return Ok(rejection);
         }
     }
     let order_row = sqlx::query(
@@ -665,9 +788,7 @@ pub async fn apply_webhook_payment_status_postgres(
     .await
     .map_err(|error| store_error("failed to lock webhook payment attempt", error))?
     .ok_or_else(|| {
-        CommerceServiceError::conflict(
-            "payment webhook attempt changed identity during settlement",
-        )
+        CommerceServiceError::conflict("payment webhook attempt changed identity during settlement")
     })?;
     let attempt_status = string_cell(&attempt_row, "status");
     if !intent_status.eq_ignore_ascii_case(target_status) {
@@ -750,7 +871,12 @@ pub async fn apply_webhook_payment_status_postgres(
 #[cfg(test)]
 mod tests {
     use super::webhook_transition_allowed;
-    use super::{REJECTED_WEBHOOK_STATUS, REPLAYABLE_WEBHOOK_STATUSES};
+    use super::{
+        validate_webhook_settlement_facts, AppliedPaymentStatus, REJECTED_WEBHOOK_STATUS,
+        REPLAYABLE_WEBHOOK_STATUSES,
+    };
+    use crate::webhook_amount::NotifiedWebhookAmount;
+    use crate::webhook_event_payload::WebhookSettlementSource;
 
     #[test]
     fn recovery_allows_terminal_failed_canceled_to_succeeded() {
@@ -812,5 +938,204 @@ mod tests {
         assert!(webhook_transition_allowed("pending", "succeeded"));
         assert!(webhook_transition_allowed("pending", "failed"));
         assert!(webhook_transition_allowed("created", "pending"));
+    }
+
+    fn notified(minor: i64, currency: Option<&str>) -> NotifiedWebhookAmount {
+        NotifiedWebhookAmount {
+            minor,
+            currency: currency.map(str::to_owned),
+        }
+    }
+
+    fn assert_rejected(result: Option<AppliedPaymentStatus>, reason_prefix: &str) {
+        let result = result.expect("success must be rejected");
+        assert!(!result.applied);
+        assert_eq!(Some("succeeded".to_owned()), result.status);
+        assert!(result
+            .rejected_reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with(reason_prefix)));
+    }
+
+    #[test]
+    fn provider_success_with_missing_amount_is_rejected() {
+        assert_rejected(
+            validate_webhook_settlement_facts(
+                WebhookSettlementSource::Provider,
+                None,
+                8888,
+                Some("CNY"),
+            ),
+            "payment_amount_missing:",
+        );
+    }
+
+    #[test]
+    fn provider_success_with_missing_currency_is_rejected() {
+        assert_rejected(
+            validate_webhook_settlement_facts(
+                WebhookSettlementSource::Provider,
+                Some(&notified(8888, None)),
+                8888,
+                Some("CNY"),
+            ),
+            "payment_currency_missing:",
+        );
+    }
+
+    #[test]
+    fn provider_success_with_mismatched_amount_is_rejected() {
+        assert_rejected(
+            validate_webhook_settlement_facts(
+                WebhookSettlementSource::Provider,
+                Some(&notified(8889, Some("CNY"))),
+                8888,
+                Some("CNY"),
+            ),
+            "payment_amount_mismatch:",
+        );
+    }
+
+    #[test]
+    fn provider_success_with_mismatched_currency_is_rejected() {
+        assert_rejected(
+            validate_webhook_settlement_facts(
+                WebhookSettlementSource::Provider,
+                Some(&notified(8888, Some("USD"))),
+                8888,
+                Some("CNY"),
+            ),
+            "payment_currency_mismatch:",
+        );
+    }
+
+    #[test]
+    fn matching_provider_success_is_accepted_case_insensitively() {
+        assert_eq!(
+            None,
+            validate_webhook_settlement_facts(
+                WebhookSettlementSource::Provider,
+                Some(&notified(8888, Some("cny"))),
+                8888,
+                Some("CNY"),
+            )
+        );
+    }
+
+    #[test]
+    fn cny_only_provider_protocol_currency_still_has_to_match_the_attempt() {
+        for (provider, payload) in [
+            (
+                "alipay",
+                crate::webhook_amount::extract_notified_payment_amount(
+                    "alipay",
+                    &serde_json::json!({"total_amount": "88.88"}),
+                ),
+            ),
+            (
+                "wechat_pay",
+                crate::webhook_amount::extract_notified_payment_amount(
+                    "wechat_pay",
+                    &serde_json::json!({"amount": {"total": 8888}}),
+                ),
+            ),
+        ] {
+            let notified = payload.expect("CNY-only provider amount");
+            assert_eq!(Some("CNY".to_owned()), notified.currency);
+            assert_eq!(
+                None,
+                validate_webhook_settlement_facts(
+                    WebhookSettlementSource::Provider,
+                    Some(&notified),
+                    8888,
+                    Some("CNY"),
+                ),
+                "{provider} CNY success must remain applicable"
+            );
+            assert_rejected(
+                validate_webhook_settlement_facts(
+                    WebhookSettlementSource::Provider,
+                    Some(&notified),
+                    8888,
+                    Some("USD"),
+                ),
+                "payment_currency_mismatch:",
+            );
+        }
+    }
+
+    #[test]
+    fn synthetic_success_without_facts_requires_the_internal_source() {
+        assert_eq!(
+            None,
+            validate_webhook_settlement_facts(
+                WebhookSettlementSource::InternalSynthetic,
+                None,
+                8888,
+                Some("CNY"),
+            )
+        );
+        assert_rejected(
+            validate_webhook_settlement_facts(
+                WebhookSettlementSource::Provider,
+                None,
+                8888,
+                Some("CNY"),
+            ),
+            "payment_amount_missing:",
+        );
+    }
+
+    #[test]
+    fn convergence_still_requires_exact_settlement_facts() {
+        assert_rejected(
+            validate_webhook_settlement_facts(
+                WebhookSettlementSource::InternalConverged,
+                None,
+                8888,
+                Some("CNY"),
+            ),
+            "payment_amount_missing:",
+        );
+        assert_rejected(
+            validate_webhook_settlement_facts(
+                WebhookSettlementSource::InternalConverged,
+                Some(&notified(8888, None)),
+                8888,
+                Some("CNY"),
+            ),
+            "payment_currency_missing:",
+        );
+        assert_rejected(
+            validate_webhook_settlement_facts(
+                WebhookSettlementSource::InternalConverged,
+                Some(&notified(8888, Some("USD"))),
+                8888,
+                Some("CNY"),
+            ),
+            "payment_currency_mismatch:",
+        );
+        assert_eq!(
+            None,
+            validate_webhook_settlement_facts(
+                WebhookSettlementSource::InternalConverged,
+                Some(&notified(8888, Some("CNY"))),
+                8888,
+                Some("CNY"),
+            )
+        );
+    }
+
+    #[test]
+    fn synthetic_facts_cannot_mismatch_the_attempt() {
+        assert_rejected(
+            validate_webhook_settlement_facts(
+                WebhookSettlementSource::InternalSynthetic,
+                Some(&notified(8889, Some("CNY"))),
+                8888,
+                Some("CNY"),
+            ),
+            "payment_amount_mismatch:",
+        );
     }
 }

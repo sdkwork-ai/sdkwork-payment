@@ -27,8 +27,8 @@ use crate::postgres_webhook_ingestion::{
 use crate::shared::{current_timestamp_string, store_error, string_cell};
 use crate::webhook_event_payload::{
     build_stored_webhook_payload, provider_scoped_webhook_event_id, webhook_event_storage_id,
-    WebhookEventInsert, WebhookEventPayloadInput, WEBHOOK_EVENT_STATUS_FAILED,
-    WEBHOOK_EVENT_STATUS_PROCESSED, WEBHOOK_EVENT_STATUS_QUEUED,
+    WebhookEventInsert, WebhookEventPayloadInput, WebhookSettlementSource,
+    WEBHOOK_EVENT_STATUS_FAILED, WEBHOOK_EVENT_STATUS_PROCESSED, WEBHOOK_EVENT_STATUS_QUEUED,
 };
 use crate::webhook_status::map_provider_refund_status;
 
@@ -79,9 +79,15 @@ enum RefundWebhookApply {
     NotAttempted,
     /// No `commerce_refund` matches the notification's refund_no.
     RefundNotFound,
+    /// The notification omits or cannot parse the required refund amount.
+    RejectedAmountMissing,
     /// The notification names a different amount than the stored refund; the
-    /// state machine was not advanced and the event must stay failed.
+    /// state machine was not advanced and the event is terminal.
     RejectedAmountMismatch,
+    /// The provider or persisted refund/payment currency is missing or invalid.
+    RejectedCurrencyMissing,
+    /// The provider currency differs from the persisted refund/payment currency.
+    RejectedCurrencyMismatch,
     /// The (possibly unchanged) refund state after applying the notification.
     Applied(IngestedRefundContext),
 }
@@ -96,7 +102,12 @@ impl RefundWebhookApply {
 
     fn rejection_reason(&self) -> Option<&'static str> {
         match self {
+            RefundWebhookApply::RejectedAmountMissing => Some("refund_amount_missing_or_invalid"),
             RefundWebhookApply::RejectedAmountMismatch => Some("refund_amount_mismatch"),
+            RefundWebhookApply::RejectedCurrencyMissing => {
+                Some("refund_currency_missing_or_invalid")
+            }
+            RefundWebhookApply::RejectedCurrencyMismatch => Some("refund_currency_mismatch"),
             _ => None,
         }
     }
@@ -178,44 +189,16 @@ pub async fn ingest_provider_refund_webhook_postgres(
         .and_then(|identity| identity.organization_id.clone())
         .or_else(|| command_organization_id.map(str::to_owned));
 
-    let facts = parse_refund_notify_facts(&command.payload);
-    let refund_no = facts.refund_no.as_deref();
-    // Refund notifications carry the refunded amount; a recognized amount
-    // that disagrees with the stored refund row must never advance the
-    // refund (a mis-routed or tampered notification could otherwise mark a
-    // large refund as settled when only a small one was paid out).
-    let notified_refund_minor = facts
-        .refund_amount
-        .as_deref()
-        .and_then(crate::webhook_amount::parse_notified_refund_minor);
-    let applied = match refund_no {
-        Some(refund_no) => {
-            apply_webhook_refund_status_postgres(
-                &mut tx,
-                &tenant_id,
-                organization_id.as_deref(),
-                refund_no,
-                facts.refund_status.as_deref(),
-                notified_refund_minor,
-                &now,
-            )
-            .await?
-        }
-        None => RefundWebhookApply::NotAttempted,
-    };
-    let applied_refund = applied.context();
-
+    // Select the first persisted payload before any refund mutation. A
+    // duplicate's replacement facts must never produce side effects.
+    let incoming_facts = parse_refund_notify_facts(&command.payload);
     let provider_scoped_event_id =
         provider_scoped_webhook_event_id(&provider_code, provider_event_id);
     let internal_id = webhook_event_storage_id(&tenant_id, &provider_scoped_event_id);
-    let unmatched_reason = if applied_refund.is_some() {
-        None
+    let initial_reason = if incoming_facts.refund_no.is_none() {
+        Some("refund_no_missing")
     } else {
-        Some(applied.rejection_reason().unwrap_or(if refund_no.is_some() {
-            "refund_not_found"
-        } else {
-            "refund_no_missing"
-        }))
+        None
     };
     let payload_json = build_stored_webhook_payload(WebhookEventPayloadInput {
         provider_code: &provider_code,
@@ -225,14 +208,10 @@ pub async fn ingest_provider_refund_webhook_postgres(
         out_trade_no,
         payment_status: command.payment_status.as_deref(),
         provider_payload: &command.payload,
+        settlement_source: WebhookSettlementSource::Provider,
         attempt_identity: attempt_identity.as_ref(),
-        unmatched_reason,
+        unmatched_reason: initial_reason,
     })?;
-    let proposed_event_status = if applied_refund.is_some() {
-        WEBHOOK_EVENT_STATUS_QUEUED
-    } else {
-        WEBHOOK_EVENT_STATUS_FAILED
-    };
     let insert = WebhookEventInsert {
         internal_id: &internal_id,
         tenant_id: &tenant_id,
@@ -241,81 +220,88 @@ pub async fn ingest_provider_refund_webhook_postgres(
         event_type: command.event_type.as_deref().unwrap_or("refund"),
         provider_code: &provider_code,
         payload_json: &payload_json,
-        status: proposed_event_status,
-        last_error: unmatched_reason,
+        status: if initial_reason.is_none() {
+            WEBHOOK_EVENT_STATUS_QUEUED
+        } else {
+            WEBHOOK_EVENT_STATUS_FAILED
+        },
+        last_error: initial_reason,
         now: &now,
     };
     let inserted = persist_webhook_event_postgres(&mut tx, &insert).await?;
-    let refund = if inserted {
-        applied
-    } else {
-        // A redelivered refund notification replays the status application
-        // against the stored provider payload; the status machine is
-        // terminal-idempotent so this is safe.
-        let stored_payload = load_stored_webhook_payload_json(
-            &mut tx,
-            &tenant_id,
-            organization_id.as_deref(),
-            &provider_scoped_event_id,
-        )
-        .await?;
-        let stored_facts = stored_payload
-            .as_ref()
-            .and_then(|payload| payload.get("providerPayload"))
-            .map(parse_refund_notify_facts);
-        match stored_facts {
-            Some(facts) => match (facts.refund_no.as_deref(), facts.refund_status.as_deref()) {
-                (Some(refund_no), Some(raw_status)) => {
-                    let stored_refund_minor = facts
-                        .refund_amount
-                        .as_deref()
-                        .and_then(crate::webhook_amount::parse_notified_refund_minor);
-                    apply_webhook_refund_status_postgres(
-                        &mut tx,
-                        &tenant_id,
-                        organization_id.as_deref(),
-                        refund_no,
-                        Some(raw_status),
-                        stored_refund_minor,
-                        &now,
-                    )
-                    .await?
-                }
-                _ => applied,
-            },
-            None => applied,
+    let stored_payload = load_stored_webhook_payload_json(
+        &mut tx,
+        &tenant_id,
+        organization_id.as_deref(),
+        &provider_scoped_event_id,
+    )
+    .await?
+    .ok_or_else(|| CommerceServiceError::conflict("persisted refund webhook payload is missing"))?;
+    let provider_payload = stored_payload.get("providerPayload").ok_or_else(|| {
+        CommerceServiceError::conflict("persisted refund webhook provider payload is missing")
+    })?;
+    let facts = parse_refund_notify_facts(provider_payload);
+    let notified_refund_minor = facts
+        .refund_amount
+        .as_deref()
+        .and_then(crate::webhook_amount::parse_notified_refund_minor);
+    let notified_refund_currency = extract_notified_refund_currency(provider_payload);
+    let applied = match facts.refund_no.as_deref() {
+        Some(refund_no) => {
+            apply_webhook_refund_status_postgres(
+                &mut tx,
+                &tenant_id,
+                organization_id.as_deref(),
+                refund_no,
+                facts.refund_status.as_deref(),
+                notified_refund_minor,
+                notified_refund_currency.as_deref(),
+                &now,
+            )
+            .await?
         }
+        None => RefundWebhookApply::NotAttempted,
     };
-    let refund = refund.context();
+    let refund = applied.context();
 
-    if let Some(context) = refund.as_ref() {
-        sqlx::query(
-            r#"
-            UPDATE commerce_payment_webhook_event
-            SET status = $1, processed_at = $2::timestamptz, updated_at = $2::timestamptz,
-                last_error = NULL
-            WHERE id = CAST($3 AS TEXT)
-              AND tenant_id = CAST($4 AS TEXT)
-              AND ((organization_id = CAST($5 AS TEXT)) OR (organization_id = '0' AND $5 IS NULL))
-            "#,
-        )
-        .bind(WEBHOOK_EVENT_STATUS_PROCESSED)
-        .bind(&now)
-        .bind(&internal_id)
-        .bind(&tenant_id)
-        .bind(organization_id.as_deref())
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| store_error("failed to mark refund webhook event processed", error))?;
-        let _ = &context;
-    }
+    let rejection_reason = applied.rejection_reason();
+    let event_status = if rejection_reason.is_some() {
+        "dead"
+    } else if refund.is_some() {
+        WEBHOOK_EVENT_STATUS_PROCESSED
+    } else {
+        WEBHOOK_EVENT_STATUS_FAILED
+    };
+    sqlx::query(
+        r#"
+        UPDATE commerce_payment_webhook_event
+        SET status = $1, processed_at = $2::timestamptz, updated_at = $2::timestamptz,
+            last_error = $3
+        WHERE id = CAST($4 AS TEXT)
+          AND tenant_id = CAST($5 AS TEXT)
+          AND ((organization_id = CAST($6 AS TEXT)) OR (organization_id = '0' AND $6 IS NULL))
+        "#,
+    )
+    .bind(event_status)
+    .bind(&now)
+    .bind(rejection_reason)
+    .bind(&internal_id)
+    .bind(&tenant_id)
+    .bind(organization_id.as_deref())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| store_error("failed to mark refund webhook event processed", error))?;
 
-    let payment_attempt_context = match attempt_identity.as_ref() {
-        Some(identity) => {
-            load_payment_webhook_attempt_context_by_identity(&mut tx, identity, &provider_code)
-                .await?
+    let payment_attempt_context = if refund.is_none() {
+        None
+    } else {
+        match attempt_identity.as_ref() {
+            Some(identity) => {
+                load_payment_webhook_attempt_context_by_identity(&mut tx, identity, &provider_code)
+                    .await?
+            }
+            None => None,
         }
-        None => None,
     };
 
     tx.commit().await.map_err(|error| {
@@ -420,6 +406,23 @@ pub fn parse_refund_notify_facts(payload: &Value) -> ParsedRefundNotifyFacts {
     }
 }
 
+fn extract_notified_refund_currency(payload: &Value) -> Option<String> {
+    let plaintext = payload.get("resource_plaintext");
+    let object = payload.get("data").and_then(|data| data.get("object"));
+    layered_json_string(
+        payload,
+        plaintext,
+        object,
+        &["currency", "currency_code", "currencyCode"],
+    )
+    .and_then(|value| normalize_currency_code(&value))
+}
+
+fn normalize_currency_code(value: &str) -> Option<String> {
+    let value = value.trim().to_ascii_uppercase();
+    (value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic())).then_some(value)
+}
+
 fn json_string(value: &Value, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| match value.get(*key) {
         Some(Value::String(value)) => Some(value.clone()),
@@ -445,7 +448,8 @@ fn layered_json_string(
 /// machine from the provider notification. Terminal states are preserved:
 /// a succeeded refund is never overwritten; a failed refund may retry to
 /// processing. Money-affecting transitions (processing, succeeded) refuse a
-/// notification whose parsed amount disagrees with the stored refund row.
+/// notification whose parsed amount or currency disagrees with the stored
+/// refund/payment facts.
 async fn apply_webhook_refund_status_postgres(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
@@ -453,19 +457,27 @@ async fn apply_webhook_refund_status_postgres(
     refund_no: &str,
     raw_status: Option<&str>,
     notified_refund_minor: Option<i64>,
+    notified_refund_currency: Option<&str>,
     now: &str,
 ) -> Result<RefundWebhookApply, CommerceServiceError> {
     let row = sqlx::query(
         r#"
-        SELECT id, order_id, payment_attempt_id, status,
-               CAST(COALESCE(amount, 0) AS BIGINT)::TEXT AS amount
-        FROM commerce_refund
-        WHERE tenant_id = CAST($1 AS TEXT)
-          AND refund_no = CAST($2 AS TEXT)
-          AND ((organization_id = CAST($3 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-          AND deleted_at IS NULL
+        SELECT r.id, r.order_id, r.payment_attempt_id, r.status,
+               CAST(COALESCE(r.amount, 0) AS BIGINT)::TEXT AS amount,
+               r.currency_code AS refund_currency_code,
+               a.currency_code AS attempt_currency_code
+        FROM commerce_refund r
+        LEFT JOIN commerce_payment_attempt a
+          ON a.id = r.payment_attempt_id
+         AND a.tenant_id = r.tenant_id
+         AND a.organization_id = r.organization_id
+         AND a.deleted_at IS NULL
+        WHERE r.tenant_id = CAST($1 AS TEXT)
+          AND r.refund_no = CAST($2 AS TEXT)
+          AND ((r.organization_id = CAST($3 AS TEXT)) OR (r.organization_id = '0' AND $3 IS NULL))
+          AND r.deleted_at IS NULL
         LIMIT 1
-        FOR UPDATE
+        FOR UPDATE OF r
         "#,
     )
     .bind(tenant_id)
@@ -494,24 +506,62 @@ async fn apply_webhook_refund_status_postgres(
         }));
     };
     // Settlement integrity: only transitions that move money (processing,
-    // succeeded) are gated on the amount; failed/closed notifications carry
-    // no payout and must always be able to land.
+    // succeeded) are gated on exact amount/currency facts; failed/closed
+    // notifications carry no payout and must always be able to land.
     if matches!(
         target_status,
         REFUND_STATUS_SUCCEEDED | REFUND_STATUS_PROCESSING
     ) {
-        if let Some(notified_minor) = notified_refund_minor {
-            let stored_minor = crate::shared::money_to_minor_units(&amount)?;
-            if notified_minor != stored_minor {
-                tracing::warn!(
-                    target = "payment.refund.webhook",
-                    refund_no = refund_no,
-                    notified_minor = notified_minor,
-                    stored_minor = stored_minor,
-                    "provider refund notification amount does not match the stored refund; refusing transition"
-                );
-                return Ok(RefundWebhookApply::RejectedAmountMismatch);
-            }
+        let Some(notified_minor) = notified_refund_minor else {
+            tracing::warn!(
+                target = "payment.refund.webhook",
+                refund_no = refund_no,
+                "provider refund notification has no parsable amount; refusing transition"
+            );
+            return Ok(RefundWebhookApply::RejectedAmountMissing);
+        };
+        let stored_minor = crate::shared::money_to_minor_units(&amount)?;
+        if notified_minor != stored_minor {
+            tracing::warn!(
+                target = "payment.refund.webhook",
+                refund_no = refund_no,
+                notified_minor = notified_minor,
+                stored_minor = stored_minor,
+                "provider refund notification amount does not match the stored refund; refusing transition"
+            );
+            return Ok(RefundWebhookApply::RejectedAmountMismatch);
+        }
+        let notified_currency = notified_refund_currency.and_then(normalize_currency_code);
+        let refund_currency = row
+            .try_get::<Option<String>, _>("refund_currency_code")
+            .map_err(|error| store_error("failed to decode refund currency", error))?
+            .and_then(|value| normalize_currency_code(&value));
+        let attempt_currency = row
+            .try_get::<Option<String>, _>("attempt_currency_code")
+            .map_err(|error| {
+                store_error("failed to decode refund payment attempt currency", error)
+            })?
+            .and_then(|value| normalize_currency_code(&value));
+        let (Some(notified_currency), Some(refund_currency), Some(attempt_currency)) =
+            (notified_currency, refund_currency, attempt_currency)
+        else {
+            tracing::warn!(
+                target = "payment.refund.webhook",
+                refund_no = refund_no,
+                "provider refund notification or persisted refund/payment currency is missing or invalid; refusing transition"
+            );
+            return Ok(RefundWebhookApply::RejectedCurrencyMissing);
+        };
+        if notified_currency != refund_currency || notified_currency != attempt_currency {
+            tracing::warn!(
+                target = "payment.refund.webhook",
+                refund_no = refund_no,
+                notified_currency = notified_currency,
+                refund_currency = refund_currency,
+                attempt_currency = attempt_currency,
+                "provider refund notification currency does not match the stored refund/payment; refusing transition"
+            );
+            return Ok(RefundWebhookApply::RejectedCurrencyMismatch);
         }
     }
     let Some((event_type, from_status)) = refund_status_transition(&current_status, target_status)
@@ -793,6 +843,37 @@ mod tests {
         assert_eq!(None, facts.refund_no);
         assert_eq!(None, facts.refund_status);
         assert_eq!(None, facts.refund_amount);
+    }
+
+    #[test]
+    fn extracts_provider_refund_currency_from_supported_envelopes() {
+        assert_eq!(
+            Some("USD".to_owned()),
+            extract_notified_refund_currency(&json!({"currency": "usd"}))
+        );
+        assert_eq!(
+            Some("CNY".to_owned()),
+            extract_notified_refund_currency(&json!({
+                "resource_plaintext": {"currency_code": "cny"}
+            }))
+        );
+        assert_eq!(
+            Some("EUR".to_owned()),
+            extract_notified_refund_currency(&json!({
+                "data": {"object": {"currencyCode": "eur"}}
+            }))
+        );
+    }
+
+    #[test]
+    fn rejects_missing_or_malformed_provider_refund_currency() {
+        assert_eq!(None, extract_notified_refund_currency(&json!({})));
+        for currency in ["", "US", "USDD", "U1D"] {
+            assert_eq!(
+                None,
+                extract_notified_refund_currency(&json!({"currency": currency}))
+            );
+        }
     }
 
     #[test]

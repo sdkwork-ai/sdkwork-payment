@@ -17,7 +17,8 @@ use sdkwork_payment_providers::{
     enrich_owner_payment_attempt_postgres,
     payment_attempt_context::PaymentWebhookAttemptIdentity,
     postgres_webhook_ingestion::{
-        apply_webhook_payment_status_postgres, ingest_provider_webhook_postgres,
+        apply_webhook_payment_status_postgres, ingest_internal_synthetic_provider_webhook_postgres,
+        ingest_provider_webhook_postgres,
     },
     webhook_status::map_provider_payment_status,
     IngestProviderWebhookCommand, OwnerOrderPaymentEnrichmentContext,
@@ -1022,10 +1023,11 @@ async fn trigger_sandbox_event(
         tenant_id: Some(subject.tenant_id.clone()),
         organization_id: subject.organization_id.clone(),
     };
-    let outcome = match ingest_provider_webhook_postgres(pool, ingest_command).await {
-        Ok(outcome) => outcome,
-        Err(error) => return map_service_error(ctx, error),
-    };
+    let outcome =
+        match ingest_internal_synthetic_provider_webhook_postgres(pool, ingest_command).await {
+            Ok(outcome) => outcome,
+            Err(error) => return map_service_error(ctx, error),
+        };
     success_item(
         ctx,
         SandboxTriggerResult {
@@ -3242,7 +3244,7 @@ async fn apply_test_payment_event(
         tenant_id: Some(attempt.tenant_id.clone()),
         organization_id: attempt.organization_id.clone(),
     };
-    if let Err(error) = ingest_provider_webhook_postgres(pool, command).await {
+    if let Err(error) = ingest_internal_synthetic_provider_webhook_postgres(pool, command).await {
         // A state-machine refusal (the attempt was settled concurrently by a
         // real callback) is a race, not a failure: the reload below reports the
         // authoritative state. Any other storage failure is a real error.

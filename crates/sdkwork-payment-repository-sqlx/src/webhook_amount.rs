@@ -8,11 +8,15 @@
 //! cross-merchant replay / mis-routed-notification window where a genuine,
 //! correctly-signed notification describes someone else's money.
 //!
-//! Extraction is tolerant: a payload shape the module does not recognize
-//! yields `None` and settlement proceeds exactly as before (compensation
-//! synthetic events and sandbox injections carry no provider amounts). A
-//! recognized amount that MISMATCHES the stored attempt amount is a hard
-//! settlement rejection, surfaced as a failed webhook event.
+//! Extraction is deliberately tolerant only at the parsing boundary: an
+//! unrecognized payload yields `None`, and the provider settlement path rejects
+//! that success instead of confirming a payment. Internal synthetic events use
+//! a separate trusted entrypoint; payload fields never select that path.
+//!
+//! Alipay and WeChat Pay protocols are CNY-only and do not repeat currency in
+//! their payment notification amount objects. Their adapters enforce CNY when
+//! creating the charge, so extraction derives the protocol currency `CNY`; the
+//! settlement check still requires it to equal the stored attempt currency.
 
 use serde_json::Value;
 
@@ -21,9 +25,9 @@ use serde_json::Value;
 pub struct NotifiedWebhookAmount {
     /// Notification amount in smallest currency units (cents).
     pub minor: i64,
-    /// Notification currency when the provider states one (Stripe). Payment
-    /// adapters for Alipay/WeChat enforce CNY at intent creation, so their
-    /// notifications carry no independent currency fact.
+    /// Normalized notification currency. `None` means the provider payload
+    /// omitted a required currency fact (Stripe/PayPal), not permission to skip
+    /// currency validation. Alipay/WeChat derive their protocol-fixed `CNY`.
     pub currency: Option<String>,
 }
 
@@ -44,7 +48,7 @@ pub fn extract_notified_payment_amount(
             .and_then(|value| major_decimal_to_minor(&value))
             .map(|minor| NotifiedWebhookAmount {
                 minor,
-                currency: None,
+                currency: Some("CNY".to_owned()),
             }),
         "wechat_pay" => {
             let plaintext = payload.get("resource_plaintext");
@@ -54,13 +58,11 @@ pub fn extract_notified_payment_amount(
                 .and_then(Value::as_i64)?;
             Some(NotifiedWebhookAmount {
                 minor: total,
-                currency: None,
+                currency: Some("CNY".to_owned()),
             })
         }
         "stripe" => {
-            let object = payload
-                .pointer("/data/object")
-                .unwrap_or(payload);
+            let object = payload.pointer("/data/object").unwrap_or(payload);
             let amount = object.get("amount").and_then(Value::as_i64)?;
             let currency = object
                 .get("currency")
@@ -163,16 +165,13 @@ mod tests {
         )
         .expect("alipay notify carries total_amount");
         assert_eq!(8888, amount.minor);
-        assert_eq!(None, amount.currency);
+        assert_eq!(Some("CNY".to_owned()), amount.currency);
     }
 
     #[test]
     fn alipay_whole_yuan_amount_has_zero_fraction() {
-        let amount = extract_notified_payment_amount(
-            "alipay",
-            &json!({ "total_amount": "100" }),
-        )
-        .expect("integer yuan string parses");
+        let amount = extract_notified_payment_amount("alipay", &json!({ "total_amount": "100" }))
+            .expect("integer yuan string parses");
         assert_eq!(10000, amount.minor);
     }
 
@@ -187,6 +186,7 @@ mod tests {
         )
         .expect("wechat notify carries resource amount");
         assert_eq!(8888, amount.minor);
+        assert_eq!(Some("CNY".to_owned()), amount.currency);
     }
 
     #[test]
@@ -197,6 +197,7 @@ mod tests {
         )
         .expect("query response carries amount");
         assert_eq!(500, amount.minor);
+        assert_eq!(Some("CNY".to_owned()), amount.currency);
     }
 
     #[test]

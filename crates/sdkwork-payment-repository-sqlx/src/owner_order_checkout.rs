@@ -69,9 +69,7 @@ fn checkout_connection_gate(pool: &PgPool) -> Result<Arc<Semaphore>, CommerceSer
             "payment checkout advisory locking requires a PostgreSQL pool with at least two connections",
         ));
     }
-    let permits = usize::try_from(max_connections / 2)
-        .unwrap_or(1)
-        .max(1);
+    let permits = usize::try_from(max_connections / 2).unwrap_or(1).max(1);
     Ok(GATE
         .get_or_init(|| Arc::new(Semaphore::new(permits)))
         .clone())
@@ -326,6 +324,39 @@ async fn enrich_owner_order_payment_postgres_locked(
             cashier_token.as_deref(),
         );
     }
+    // Resolve the real checkout product from the same policy used by admin
+    // preview. Architecture is client presentation context; amount, currency,
+    // tenant and organization remain server-owned. Missing context keeps the
+    // selected method so legacy clients continue to work.
+    let provider_code = if let Some(architecture) = checkout_metadata
+        .get("appArchitecture")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let os_family = checkout_metadata
+            .get("osFamily")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("any");
+        match crate::checkout_scene_policy::resolve_checkout_scene_product_postgres(
+            pool,
+            context.tenant_id,
+            context.organization_id,
+            context.payment_scene.unwrap_or("checkout"),
+            architecture,
+            os_family,
+            provider_code.strip_suffix("_pay").unwrap_or(&provider_code),
+        )
+        .await?
+        {
+            Some(policy) => policy.product_code,
+            None => provider_code,
+        }
+    } else {
+        provider_code
+    };
     let enriched = enrich_owner_order_payment_outcome(
         &context,
         account.as_ref().map(provider_account_binding),
@@ -341,8 +372,12 @@ async fn enrich_owner_order_payment_postgres_locked(
     // The provider enrichment may surface its own `cashierUrl`; a minted token URL
     // wins over it, and the configured H5 domain wins over the deployment default,
     // so every generated QR/cashier link follows the operator's configuration.
-    let enriched =
-        apply_configured_h5_cashier_url(enriched, h5_domain_base.as_deref(), cashier_token.as_deref());
+    let enriched = apply_configured_h5_cashier_url(
+        enriched,
+        h5_domain_base.as_deref(),
+        cashier_token.as_deref(),
+        sdkwork_utils_rust::commerce_cashier_qr_uses_provider_native(),
+    );
     persist_attempt_enrichment_postgres(
         pool,
         context.tenant_id,
@@ -388,7 +423,10 @@ async fn mint_cashier_token_for_outcome(
     scene: &str,
     currency_code: Option<&str>,
 ) -> Result<Option<String>, CommerceServiceError> {
-    let Some(currency_code) = currency_code.map(str::trim).filter(|value| !value.is_empty()) else {
+    let Some(currency_code) = currency_code
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
         return Ok(None);
     };
     // The short-link mint resolves the tenant signing secret and epoch itself
@@ -427,10 +465,7 @@ fn apply_default_h5_return_url(
         metadata
             .get(key)
             .map(|value| {
-                value.is_null()
-                    || value
-                        .as_str()
-                        .is_some_and(|text| text.trim().is_empty())
+                value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty())
             })
             .unwrap_or(true)
     };
@@ -460,6 +495,7 @@ fn apply_configured_h5_cashier_url(
     mut outcome: PayOwnerOrderOutcome,
     h5_base_url: Option<&str>,
     cashier_token: Option<&str>,
+    provider_native_qr: bool,
 ) -> PayOwnerOrderOutcome {
     let configured_base = h5_base_url.map(str::trim).filter(|value| !value.is_empty());
     let scene = cashier_scene_from_payment_params(&outcome.payment_params);
@@ -481,9 +517,32 @@ fn apply_configured_h5_cashier_url(
     outcome
         .payment_params
         .insert("cashierUrl".to_owned(), cashier_url.clone());
+    // `provider_native` keeps the PSP scan code the desktop trade created
+    // (`weixin://wxpay/...` / Alipay `qr_code`); `cashier_link` (default) turns
+    // the QR into the configured H5 cashier so the scanner pays on their own
+    // device. Both are scannable; only the first charges the existing trade.
+    let qr_payload = if provider_native_qr {
+        outcome
+            .payment_params
+            .get("qrCodeUrl")
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| cashier_url.clone())
+    } else {
+        cashier_url
+    };
     outcome
         .payment_params
-        .insert("qrCodePayload".to_owned(), cashier_url);
+        .insert("qrCodePayload".to_owned(), qr_payload);
+    outcome.payment_params.insert(
+        "qrMode".to_owned(),
+        if provider_native_qr {
+            sdkwork_utils_rust::CASHIER_QR_MODE_PROVIDER_NATIVE.to_owned()
+        } else {
+            sdkwork_utils_rust::CASHIER_QR_MODE_CASHIER_LINK.to_owned()
+        },
+    );
     outcome
         .payment_params
         .insert("cashierScene".to_owned(), scene);
@@ -691,8 +750,7 @@ async fn enrich_owner_order_payment_outcome(
         currency_code,
         notify_domain_base,
     );
-    let mut outcome =
-        enrich_pay_owner_order_outcome(&registry, &checkout_context, outcome).await?;
+    let mut outcome = enrich_pay_owner_order_outcome(&registry, &checkout_context, outcome).await?;
     if deployment_registry_fallback {
         // Settlement attribution must never be implicit: when a tenant has no
         // bound provider account, checkout falls back to the deployment-level
@@ -724,9 +782,7 @@ fn provider_checkout_context(
     // URL means the PSP has nowhere to call back and settlement falls
     // entirely to compensation sweeps — that must never be silent.
     let notify_url = notify_domain_base
-        .map(|base| {
-            sdkwork_payment_providers::build_order_payment_webhook_url(base, provider_code)
-        })
+        .map(|base| sdkwork_payment_providers::build_order_payment_webhook_url(base, provider_code))
         .or_else(|| {
             context
                 .credentials
@@ -862,13 +918,11 @@ mod cashier_link_tests {
         let mut payment_params = std::collections::BTreeMap::new();
         payment_params.insert(
             "cashierUrl".to_owned(),
-            "https://platform.sdkwork.com/cashier/ORD-1?scene=checkout&outTradeNo=OT-1"
-                .to_owned(),
+            "https://platform.sdkwork.com/cashier/ORD-1?scene=checkout&outTradeNo=OT-1".to_owned(),
         );
         payment_params.insert(
             "qrCodePayload".to_owned(),
-            "https://platform.sdkwork.com/cashier/ORD-1?scene=checkout&outTradeNo=OT-1"
-                .to_owned(),
+            "https://platform.sdkwork.com/cashier/ORD-1?scene=checkout&outTradeNo=OT-1".to_owned(),
         );
         payment_params.insert("cashierScene".to_owned(), "checkout".to_owned());
         PayOwnerOrderOutcome {
@@ -888,6 +942,7 @@ mod cashier_link_tests {
             outcome(),
             Some("https://h5.example.com/"),
             Some(TOKEN),
+            false,
         );
         let cashier_url = enriched
             .payment_params
@@ -903,18 +958,59 @@ mod cashier_link_tests {
             Some(&cashier_url)
         );
         assert_eq!(
-            enriched.payment_params.get("cashierBaseUrl").map(String::as_str),
+            enriched
+                .payment_params
+                .get("cashierBaseUrl")
+                .map(String::as_str),
             Some("https://h5.example.com")
         );
         assert_eq!(
-            enriched.payment_params.get("cashierScene").map(String::as_str),
+            enriched
+                .payment_params
+                .get("cashierScene")
+                .map(String::as_str),
             Some("checkout")
+        );
+        assert_eq!(
+            enriched.payment_params.get("qrMode").map(String::as_str),
+            Some("cashier_link")
         );
     }
 
     #[test]
+    fn provider_native_qr_mode_keeps_the_psp_scan_code() {
+        let mut outcome = outcome();
+        outcome.payment_params.insert(
+            "qrCodeUrl".to_owned(),
+            "weixin://wxpay/bizpayurl?pr=abc".to_owned(),
+        );
+        let enriched = apply_configured_h5_cashier_url(
+            outcome,
+            Some("https://h5.example.com"),
+            Some(TOKEN),
+            true,
+        );
+        assert_eq!(
+            enriched
+                .payment_params
+                .get("qrCodePayload")
+                .map(String::as_str),
+            Some("weixin://wxpay/bizpayurl?pr=abc")
+        );
+        assert_eq!(
+            enriched.payment_params.get("qrMode").map(String::as_str),
+            Some("provider_native")
+        );
+        // The cashier link is still returned for "open on this device".
+        assert!(enriched
+            .payment_params
+            .get("cashierUrl")
+            .is_some_and(|url| url.contains("/cashier/")));
+    }
+
+    #[test]
     fn a_minted_token_replaces_the_legacy_link_without_a_configured_domain() {
-        let enriched = apply_configured_h5_cashier_url(outcome(), None, Some(TOKEN));
+        let enriched = apply_configured_h5_cashier_url(outcome(), None, Some(TOKEN), false);
         let cashier_url = enriched
             .payment_params
             .get("cashierUrl")
@@ -935,18 +1031,24 @@ mod cashier_link_tests {
     #[test]
     fn without_a_token_the_configured_domain_keeps_the_legacy_link() {
         let enriched =
-            apply_configured_h5_cashier_url(outcome(), Some("https://h5.example.com"), None);
+            apply_configured_h5_cashier_url(outcome(), Some("https://h5.example.com"), None, false);
         assert_eq!(
-            enriched.payment_params.get("cashierUrl").map(String::as_str),
+            enriched
+                .payment_params
+                .get("cashierUrl")
+                .map(String::as_str),
             Some("https://h5.example.com/cashier/ORD-1?scene=checkout&outTradeNo=OT-1")
         );
     }
 
     #[test]
     fn without_a_token_and_without_a_domain_nothing_changes() {
-        let enriched = apply_configured_h5_cashier_url(outcome(), None, None);
+        let enriched = apply_configured_h5_cashier_url(outcome(), None, None, false);
         assert_eq!(
-            enriched.payment_params.get("cashierUrl").map(String::as_str),
+            enriched
+                .payment_params
+                .get("cashierUrl")
+                .map(String::as_str),
             Some("https://platform.sdkwork.com/cashier/ORD-1?scene=checkout&outTradeNo=OT-1")
         );
     }
@@ -963,7 +1065,9 @@ mod cashier_link_tests {
             Some(TOKEN),
         );
         assert_eq!(
-            metadata.get("return_url").and_then(serde_json::Value::as_str),
+            metadata
+                .get("return_url")
+                .and_then(serde_json::Value::as_str),
             Some(format!("https://h5.example.com/cashier/{TOKEN}").as_str())
         );
     }
@@ -980,7 +1084,9 @@ mod cashier_link_tests {
             None,
         );
         assert_eq!(
-            metadata.get("return_url").and_then(serde_json::Value::as_str),
+            metadata
+                .get("return_url")
+                .and_then(serde_json::Value::as_str),
             Some("https://h5.example.com/cashier/ORD-1?scene=checkout&outTradeNo=OT-1")
         );
     }
@@ -997,7 +1103,9 @@ mod cashier_link_tests {
             Some(TOKEN),
         );
         assert_eq!(
-            metadata.get("return_url").and_then(serde_json::Value::as_str),
+            metadata
+                .get("return_url")
+                .and_then(serde_json::Value::as_str),
             Some("https://merchant.example/back")
         );
     }

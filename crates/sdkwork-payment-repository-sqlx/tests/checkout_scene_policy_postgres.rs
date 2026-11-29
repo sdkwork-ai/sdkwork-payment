@@ -145,6 +145,43 @@ async fn the_most_specific_rule_wins_and_platforms_do_not_bleed() {
 }
 
 #[tokio::test]
+async fn organization_rules_override_but_inherit_platform_fallback() {
+    let Some(pool) = scene_pool("organization_fallback").await else {
+        return;
+    };
+    seed(&pool, "platform", "any", "any", "wechat_h5", 100).await;
+    sqlx::query(sqlx::AssertSqlSafe(
+        "INSERT INTO commerce_payment_checkout_scene_policy \
+         (id, tenant_id, organization_id, scene, app_architecture, os_family, payment_method, product_code, priority) \
+         VALUES ('org-specific', '100001', 'org-a', 'checkout', 'any', 'any', 'wechat', 'wechat_app', 200)"
+            .to_owned(),
+    ))
+    .execute(&pool)
+    .await
+    .expect("seed organization policy");
+
+    for (organization, expected) in [
+        (Some("org-a"), "wechat_app"),
+        (Some("org-b"), "wechat_h5"),
+        (None, "wechat_h5"),
+    ] {
+        let resolved = resolve_checkout_scene_product_postgres(
+            &pool,
+            "100001",
+            organization,
+            "checkout",
+            "web",
+            "any",
+            "wechat",
+        )
+        .await
+        .expect("resolve organization policy")
+        .expect("inherited product");
+        assert_eq!(expected, resolved.product_code);
+    }
+}
+
+#[tokio::test]
 async fn the_shipped_defaults_cover_every_supported_platform() {
     let Some(pool) = scene_pool("defaults").await else {
         return;
@@ -188,15 +225,20 @@ async fn the_shipped_defaults_cover_every_supported_platform() {
     for (scene, arch, os, method, expected) in [
         ("membership", "app", "ios", "wechat", "wechat_app"),
         ("membership", "web", "any", "stripe", "stripe_card"),
-        ("points_recharge", "mini_program", "any", "wechat", "wechat_jsapi"),
+        (
+            "points_recharge",
+            "mini_program",
+            "any",
+            "wechat",
+            "wechat_jsapi",
+        ),
         ("points_recharge", "app", "ios", "alipay", "alipay_app"),
     ] {
-        let resolved = resolve_checkout_scene_product_postgres(
-            &pool, "100001", None, scene, arch, os, method,
-        )
-        .await
-        .expect("resolve purchase scene")
-        .unwrap_or_else(|| panic!("no default policy for {scene}/{arch}/{os}/{method}"));
+        let resolved =
+            resolve_checkout_scene_product_postgres(&pool, "100001", None, scene, arch, os, method)
+                .await
+                .expect("resolve purchase scene")
+                .unwrap_or_else(|| panic!("no default policy for {scene}/{arch}/{os}/{method}"));
         assert_eq!(expected, resolved.product_code, "{scene} resolved wrongly");
     }
     // A platform without a default must report "unconfigured" instead of silently

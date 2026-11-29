@@ -25,8 +25,8 @@
 use sdkwork_contract_service::{CommerceMoney, CommerceServiceError};
 use sdkwork_payment_providers::{
     create_provider_refund, normalize_provider_code, provider_registry_for_account,
-    query_provider_refund, PaymentProviderRegistry, PaymentQueryPaymentIntentRequest,
-    ProviderCredentialBundle, ProviderRefundSubmissionState,
+    query_provider_refund_facts, PaymentProviderRegistry, PaymentQueryPaymentIntentRequest,
+    ProviderCredentialBundle, ProviderRefundQuery, ProviderRefundSubmissionState,
 };
 use sdkwork_payment_repository_sqlx::{
     claim_due_payment_attempts_postgres, claim_due_refunds_postgres,
@@ -433,23 +433,7 @@ async fn reconcile_attempt(
         serde_json::Value::Object(map) => serde_json::Value::Object(map),
         _ => serde_json::json!({}),
     };
-    if let Some(map) = payload.as_object_mut() {
-        map.insert("compensation".to_owned(), serde_json::json!(true));
-        map.insert(
-            "providerCode".to_owned(),
-            serde_json::json!(context.provider_code.clone()),
-        );
-        map.insert(
-            "outTradeNo".to_owned(),
-            serde_json::json!(context.out_trade_no.clone()),
-        );
-        map.insert("paymentStatus".to_owned(), serde_json::json!(target));
-        map.insert("rawStatus".to_owned(), serde_json::json!(raw_status));
-        map.insert(
-            "providerTransactionId".to_owned(),
-            serde_json::json!(context.provider_transaction_id.clone()),
-        );
-    }
+    annotate_compensation_payment_payload(&mut payload, &context, target, &raw_status);
     let command = IngestProviderWebhookCommand {
         provider_code: context.provider_code.clone(),
         provider_event_id: event_id,
@@ -462,6 +446,37 @@ async fn reconcile_attempt(
     };
     let ingested = ingest_provider_webhook_postgres(pool, command).await?;
     Ok(ingested.applied)
+}
+
+fn annotate_compensation_payment_payload(
+    payload: &mut serde_json::Value,
+    context: &ClaimAttemptProviderContext,
+    target: &str,
+    raw_status: &str,
+) {
+    let Some(map) = payload.as_object_mut() else {
+        return;
+    };
+    // Provider verification must stand on provider-returned facts. Never fill
+    // missing amount/currency from the local attempt: doing so would make the
+    // ingestion equality check prove only local consistency, not that the
+    // provider settled this charge. Missing facts fail closed in ingestion and
+    // are recorded as a non-replayable rejected event.
+    map.insert("compensation".to_owned(), serde_json::json!(true));
+    map.insert(
+        "providerCode".to_owned(),
+        serde_json::json!(context.provider_code.clone()),
+    );
+    map.insert(
+        "outTradeNo".to_owned(),
+        serde_json::json!(context.out_trade_no.clone()),
+    );
+    map.insert("paymentStatus".to_owned(), serde_json::json!(target));
+    map.insert("rawStatus".to_owned(), serde_json::json!(raw_status));
+    map.insert(
+        "providerTransactionId".to_owned(),
+        serde_json::json!(context.provider_transaction_id.clone()),
+    );
 }
 
 /// Progress of one refund reconciliation.
@@ -480,6 +495,7 @@ struct RefundProviderContext {
     provider_code: String,
     out_trade_no: String,
     provider_transaction_id: Option<String>,
+    payment_currency_code: Option<String>,
     refund_amount: CommerceMoney,
     total_amount: CommerceMoney,
     reason_code: Option<String>,
@@ -504,7 +520,7 @@ async fn reconcile_refund(
     refund: &ClaimedRefund,
 ) -> Result<RefundReconcileProgress, ReconcileError> {
     let context = load_refund_provider_context(pool, credentials, refund).await?;
-    let queried = query_provider_refund(
+    let queried = query_provider_refund_facts(
         &context.registry,
         &context.provider_code,
         &context.out_trade_no,
@@ -512,13 +528,24 @@ async fn reconcile_refund(
         &refund.refund_no,
     )
     .await?;
-    let state = match queried {
-        Some(state) => state,
+    let query = match queried {
+        Some(query) if normalize_provider_code(&context.provider_code) == "sandbox" => {
+            // Sandbox has no remote response. Its legitimate local facts are
+            // the only sandbox state; this exception never applies to a PSP.
+            ProviderRefundQuery {
+                amount_minor: Some(sdkwork_payment_providers::money_to_minor(
+                    &context.refund_amount,
+                )?),
+                currency: Some(refund.currency_code.trim().to_ascii_uppercase()),
+                ..query
+            }
+        }
+        Some(query) => query,
         None => {
             // Conclusive "not found": the original submission never reached the
             // PSP (or the PSP no longer knows it). Re-submit with the same
             // merchant refund number and provider idempotency key.
-            create_provider_refund(
+            let state = create_provider_refund(
                 &context.registry,
                 &context.provider_code,
                 &context.out_trade_no,
@@ -529,10 +556,24 @@ async fn reconcile_refund(
                 context.reason_code.clone(),
                 context.refund_notify_url.as_deref(),
             )
-            .await?
+            .await?;
+            // A create acknowledgement is not a provider-verified settlement
+            // query. A terminal success must be confirmed by the next query
+            // rather than fabricated from the locally submitted amount.
+            ProviderRefundQuery {
+                state,
+                amount_minor: None,
+                currency: None,
+            }
         }
     };
-    apply_refund_state(pool, refund, state).await
+    apply_refund_state(
+        pool,
+        refund,
+        &query,
+        context.payment_currency_code.as_deref(),
+    )
+    .await
 }
 
 /// Loads the historical provider context for a refund. Inactive or deprecated
@@ -585,6 +626,7 @@ async fn load_refund_provider_context(
         provider_code: refund.provider_code.clone(),
         out_trade_no: attempt.out_trade_no,
         provider_transaction_id: attempt.provider_transaction_id,
+        payment_currency_code: attempt.currency_code,
         refund_amount,
         total_amount,
         reason_code: refund.reason_code.clone(),
@@ -598,24 +640,97 @@ async fn load_refund_provider_context(
 async fn apply_refund_state(
     pool: &PgPool,
     refund: &ClaimedRefund,
-    state: ProviderRefundSubmissionState,
+    query: &ProviderRefundQuery,
+    payment_currency_code: Option<&str>,
 ) -> Result<RefundReconcileProgress, ReconcileError> {
-    match state {
+    let (target, facts) = match query.state {
         ProviderRefundSubmissionState::Succeeded => {
-            ingest_refund_status(pool, refund, "succeeded", "succeeded").await?;
-            Ok(refund_progress_for_state(state))
+            validate_refund_terminal_facts(refund, query, payment_currency_code)?;
+            ("succeeded", Some(query))
         }
         ProviderRefundSubmissionState::Failed => {
-            ingest_refund_status(pool, refund, "failed", "failed").await?;
-            Ok(refund_progress_for_state(state))
+            validate_refund_terminal_facts(refund, query, payment_currency_code)?;
+            ("failed", None)
         }
-        ProviderRefundSubmissionState::Processing => Ok(refund_progress_for_state(state)),
+        ProviderRefundSubmissionState::Processing => return Ok(RefundReconcileProgress::InFlight),
+    };
+    let ingested = ingest_refund_status(pool, refund, target, target, facts).await?;
+    refund_progress_after_ingestion(query.state, ingested)
+}
+
+/// Rejects incomplete or contradictory provider facts before a deterministic
+/// terminal event id can make a failed ingestion permanently unretryable.
+fn validate_refund_terminal_facts(
+    refund: &ClaimedRefund,
+    query: &ProviderRefundQuery,
+    payment_currency_code: Option<&str>,
+) -> Result<(), ReconcileError> {
+    if query.state == ProviderRefundSubmissionState::Succeeded {
+        let notified_minor = query.amount_minor.ok_or_else(|| {
+            ReconcileError::Failed(CommerceServiceError::conflict(
+                "provider refund query has no verified amount; refusing settlement",
+            ))
+        })?;
+        let stored_minor = sdkwork_payment_providers::money_to_minor(
+            &CommerceMoney::new(&refund.amount).map_err(CommerceServiceError::storage)?,
+        )?;
+        if notified_minor != stored_minor {
+            return Err(ReconcileError::Failed(CommerceServiceError::conflict(
+                "provider refund query amount does not match the stored refund; refusing settlement",
+            )));
+        }
     }
+    let notified_currency = query
+        .currency
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            ReconcileError::Failed(CommerceServiceError::conflict(
+                "provider refund query has no verified currency; refusing settlement",
+            ))
+        })?;
+    if !notified_currency.eq_ignore_ascii_case(refund.currency_code.trim())
+        || !payment_currency_code
+            .is_some_and(|currency| notified_currency.eq_ignore_ascii_case(currency.trim()))
+    {
+        return Err(ReconcileError::Failed(CommerceServiceError::conflict(
+            "provider refund query currency does not match the stored refund/payment; refusing settlement",
+        )));
+    }
+    Ok(())
+}
+
+fn refund_progress_after_ingestion(
+    state: ProviderRefundSubmissionState,
+    ingested: Option<sdkwork_payment_repository_sqlx::IngestedRefundContext>,
+) -> Result<RefundReconcileProgress, ReconcileError> {
+    let ingested = ingested.ok_or_else(|| {
+        ReconcileError::Failed(CommerceServiceError::conflict(
+            "refund webhook ingestion did not apply a refund transition; refusing settled report",
+        ))
+    })?;
+    let expected = match state {
+        ProviderRefundSubmissionState::Succeeded => "succeeded",
+        ProviderRefundSubmissionState::Failed => "failed",
+        ProviderRefundSubmissionState::Processing => {
+            return Err(ReconcileError::Failed(CommerceServiceError::conflict(
+                "processing refund cannot be reported as ingested terminal state",
+            )))
+        }
+    };
+    if ingested.status != expected {
+        return Err(ReconcileError::Failed(CommerceServiceError::conflict(
+            "refund webhook ingestion did not reach the requested terminal state",
+        )));
+    }
+    Ok(RefundReconcileProgress::Settled)
 }
 
 /// Reporting projection for a normalized PSP refund state. A processing
 /// outcome is not a failure: the PSP accepted the request and the refundable
 /// amount stays reserved until a terminal state arrives.
+#[cfg(test)]
 fn refund_progress_for_state(state: ProviderRefundSubmissionState) -> RefundReconcileProgress {
     match state {
         ProviderRefundSubmissionState::Succeeded | ProviderRefundSubmissionState::Failed => {
@@ -630,7 +745,21 @@ async fn ingest_refund_status(
     refund: &ClaimedRefund,
     target: &str,
     raw_status: &str,
-) -> Result<(), CommerceServiceError> {
+    facts: Option<&ProviderRefundQuery>,
+) -> Result<Option<sdkwork_payment_repository_sqlx::IngestedRefundContext>, CommerceServiceError> {
+    let mut payload = serde_json::json!({
+        "compensation": true,
+        "providerCode": normalize_provider_code(&refund.provider_code),
+        "refundNo": refund.refund_no,
+        "refundStatus": target,
+        "rawStatus": raw_status,
+    });
+    if let Some(facts) = facts {
+        // Every settlement fact here came from the provider query (or the
+        // explicit sandbox-local branch), never from the persisted PSP amount.
+        payload["amount"] = serde_json::json!(facts.amount_minor);
+        payload["currency"] = serde_json::json!(facts.currency);
+    }
     let event_id = format!(
         "compensation-refund:{}:{}:{}",
         refund.tenant_id, refund.refund_no, target
@@ -641,20 +770,13 @@ async fn ingest_refund_status(
         event_type: Some("compensation.refund_status_query".to_owned()),
         out_trade_no: None,
         payment_status: None,
-        payload: serde_json::json!({
-            "compensation": true,
-            "providerCode": normalize_provider_code(&refund.provider_code),
-            "refundNo": refund.refund_no,
-            "refundStatus": target,
-            "rawStatus": raw_status,
-            "amount": refund.amount,
-        }),
+        payload,
         tenant_id: Some(refund.tenant_id.clone()),
         organization_id: refund.organization_id.clone(),
     };
-    ingest_provider_refund_webhook_postgres(pool, command)
-        .await
-        .map(drop)
+    Ok(ingest_provider_refund_webhook_postgres(pool, command)
+        .await?
+        .refund)
 }
 
 async fn resolve_adapter(
@@ -733,6 +855,129 @@ mod tests {
         let report = CompensationPassReport::default();
         assert_eq!(report, CompensationPassReport::default());
         assert_eq!(report.errors, 0);
+    }
+
+    #[test]
+    fn compensation_annotation_never_fabricates_provider_settlement_facts() {
+        let context = ClaimAttemptProviderContext {
+            attempt_id: "attempt-1".to_owned(),
+            tenant_id: "tenant-1".to_owned(),
+            organization_id: None,
+            provider_code: "stripe".to_owned(),
+            out_trade_no: "trade-1".to_owned(),
+            channel_id: None,
+            provider_transaction_id: Some("pi_1".to_owned()),
+            provider_account_id: None,
+            amount: "8888".to_owned(),
+            currency_code: Some("USD".to_owned()),
+        };
+        let mut payload = serde_json::json!({});
+        annotate_compensation_payment_payload(&mut payload, &context, "succeeded", "succeeded");
+        assert!(payload.get("amount").is_none());
+        assert!(payload.get("currency").is_none());
+        assert_eq!(Some("stripe"), payload["providerCode"].as_str());
+        assert_eq!(Some("succeeded"), payload["paymentStatus"].as_str());
+
+        let mut payload = serde_json::json!({"amount": 8888, "currency": "USD"});
+        annotate_compensation_payment_payload(&mut payload, &context, "succeeded", "succeeded");
+        assert_eq!(Some(8888), payload["amount"].as_i64());
+        assert_eq!(Some("USD"), payload["currency"].as_str());
+    }
+
+    fn claimed_refund_for_query_tests() -> ClaimedRefund {
+        ClaimedRefund {
+            id: "refund-1".to_owned(),
+            tenant_id: "tenant-1".to_owned(),
+            organization_id: None,
+            order_id: "order-1".to_owned(),
+            provider_code: "stripe".to_owned(),
+            refund_no: "refund-no-1".to_owned(),
+            payment_attempt_id: "attempt-1".to_owned(),
+            status: "processing".to_owned(),
+            amount: "1250".to_owned(),
+            currency_code: "USD".to_owned(),
+            request_no: "request-1".to_owned(),
+            idempotency_key: "idempotency-1".to_owned(),
+            reason_code: None,
+        }
+    }
+
+    #[test]
+    fn succeeded_refund_query_fails_closed_without_provider_currency() {
+        let refund = claimed_refund_for_query_tests();
+        let query = ProviderRefundQuery {
+            state: ProviderRefundSubmissionState::Succeeded,
+            amount_minor: Some(1250),
+            currency: None,
+        };
+        assert!(validate_refund_terminal_facts(&refund, &query, Some("USD")).is_err());
+        let query = ProviderRefundQuery {
+            currency: Some("USD".to_owned()),
+            ..query
+        };
+        assert!(validate_refund_terminal_facts(&refund, &query, Some("USD")).is_ok());
+        let failed_without_currency = ProviderRefundQuery {
+            state: ProviderRefundSubmissionState::Failed,
+            currency: None,
+            ..query
+        };
+        assert!(
+            validate_refund_terminal_facts(&refund, &failed_without_currency, Some("USD")).is_err()
+        );
+    }
+
+    #[test]
+    fn succeeded_refund_query_rejects_mismatched_currency_and_amount() {
+        let refund = claimed_refund_for_query_tests();
+        let query = ProviderRefundQuery {
+            state: ProviderRefundSubmissionState::Succeeded,
+            amount_minor: Some(1250),
+            currency: Some("EUR".to_owned()),
+        };
+        assert!(validate_refund_terminal_facts(&refund, &query, Some("USD")).is_err());
+        let query = ProviderRefundQuery {
+            amount_minor: Some(1200),
+            ..query
+        };
+        assert!(validate_refund_terminal_facts(&refund, &query, Some("USD")).is_err());
+        let query = ProviderRefundQuery {
+            amount_minor: Some(1250),
+            currency: Some("USD".to_owned()),
+            ..query
+        };
+        assert!(validate_refund_terminal_facts(&refund, &query, Some("EUR")).is_err());
+        assert!(validate_refund_terminal_facts(&refund, &query, None).is_err());
+    }
+
+    #[test]
+    fn settled_report_requires_a_successfully_applied_terminal_ingestion() {
+        let ingested = sdkwork_payment_repository_sqlx::IngestedRefundContext {
+            refund_id: "refund-1".to_owned(),
+            refund_no: "refund-no-1".to_owned(),
+            order_id: "order-1".to_owned(),
+            tenant_id: "tenant-1".to_owned(),
+            organization_id: None,
+            status: "succeeded".to_owned(),
+            amount: "1250".to_owned(),
+        };
+        assert!(
+            refund_progress_after_ingestion(ProviderRefundSubmissionState::Succeeded, None)
+                .is_err()
+        );
+        assert!(matches!(
+            refund_progress_after_ingestion(
+                ProviderRefundSubmissionState::Succeeded,
+                Some(ingested.clone()),
+            ),
+            Ok(RefundReconcileProgress::Settled)
+        ));
+        let mut rejected = ingested;
+        rejected.status = "processing".to_owned();
+        assert!(refund_progress_after_ingestion(
+            ProviderRefundSubmissionState::Succeeded,
+            Some(rejected),
+        )
+        .is_err());
     }
 
     #[test]

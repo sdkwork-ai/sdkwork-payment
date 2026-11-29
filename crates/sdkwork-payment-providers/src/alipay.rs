@@ -12,11 +12,11 @@ use sha2::Sha256;
 
 use crate::adapter::{
     metadata_string, normalized_optional, require_non_empty, require_positive_amount,
-    PaymentAdapterFuture, PaymentAdapterOperation, PaymentCancelPaymentIntentRequest,
-    PaymentCreateIntentRequest, PaymentCreateRefundRequest, PaymentNormalizeWebhookRequest,
-    PaymentNormalizedWebhookEvent, PaymentProviderAdapter, PaymentProviderCapabilities,
-    PaymentProviderOperationOutcome, PaymentQueryPaymentIntentRequest, PaymentQueryRefundRequest,
-    PaymentVerifyWebhookRequest, PaymentWebhookVerificationOutcome, CurrencyPolicy,
+    CurrencyPolicy, PaymentAdapterFuture, PaymentAdapterOperation,
+    PaymentCancelPaymentIntentRequest, PaymentCreateIntentRequest, PaymentCreateRefundRequest,
+    PaymentNormalizeWebhookRequest, PaymentNormalizedWebhookEvent, PaymentProviderAdapter,
+    PaymentProviderCapabilities, PaymentProviderOperationOutcome, PaymentQueryPaymentIntentRequest,
+    PaymentQueryRefundRequest, PaymentVerifyWebhookRequest, PaymentWebhookVerificationOutcome,
     RefundMode,
 };
 use crate::error::{ProviderError, ProviderResult};
@@ -46,7 +46,18 @@ static ALIPAY_CAPABILITIES: PaymentProviderCapabilities = PaymentProviderCapabil
         PaymentAdapterOperation::VerifyWebhook,
         PaymentAdapterOperation::NormalizeWebhook,
     ],
-    products: &["alipay_qr", "alipay_pc", "alipay_wap", "alipay_app", "alipay_jsapi"],
+    // `alipay` is the legacy cashier/checkout key for the scan-to-pay product
+    // (`commerce_payment_method` seeds keep it and alias it to `alipay_qr` via
+    // metadata). Without the alias the order/payment path rejected every
+    // `paymentMethod=alipay` request as an unsupported adapter product.
+    products: &[
+        "alipay",
+        "alipay_qr",
+        "alipay_pc",
+        "alipay_wap",
+        "alipay_app",
+        "alipay_jsapi",
+    ],
     currencies: CurrencyPolicy::Only(&["CNY"]),
     refund_mode: RefundMode::FullOrPartial,
 };
@@ -267,8 +278,7 @@ impl PaymentProviderAdapter for AlipayPaymentProviderAdapter {
                     response["redirect_url"] = json!(redirect);
                 }
             } else if let Some(text) = response.as_str() {
-                response =
-                    normalize_alipay_redirect_response(method_key, &out_trade_no, text);
+                response = normalize_alipay_redirect_response(method_key, &out_trade_no, text);
             }
             alipay_operation_outcome(PaymentAdapterOperation::CreatePaymentIntent, response)
         })
@@ -690,7 +700,8 @@ fn build_alipay_biz_content(
         biz_content["timeout_express"] = json!(timeout_express);
     }
     match method_key {
-        "alipay_qr" => {
+        // `alipay` is the legacy alias of the scan-to-pay product.
+        "alipay" | "alipay_qr" => {
             // 当面付 precreate — returns qr_code url
         }
         "alipay_pc" => {
@@ -855,7 +866,7 @@ fn normalize_alipay_redirect_response(method_key: &str, out_trade_no: &str, text
 
 fn alipay_method_for_key(method_key: &str) -> (&'static str, Option<&'static str>) {
     match method_key {
-        "alipay_qr" => ("alipay.trade.precreate", Some("qr_code")),
+        "alipay" | "alipay_qr" => ("alipay.trade.precreate", Some("qr_code")),
         "alipay_pc" => ("alipay.trade.page.pay", None),
         "alipay_wap" => ("alipay.trade.wap.pay", None),
         "alipay_app" => ("alipay.trade.app.pay", None),
@@ -892,6 +903,7 @@ mod tests {
         // The declaration is what the cashier and admin read; it must not drift
         // away from the mapping the adapter actually executes.
         let expected = [
+            ("alipay", "alipay.trade.precreate"),
             ("alipay_qr", "alipay.trade.precreate"),
             ("alipay_pc", "alipay.trade.page.pay"),
             ("alipay_wap", "alipay.trade.wap.pay"),
@@ -911,6 +923,30 @@ mod tests {
         assert!(!super::ALIPAY_CAPABILITIES.supports_currency("USD"));
     }
     #[test]
+    fn legacy_alipay_key_serves_the_scan_to_pay_product() {
+        // The cashier sends the historical `alipay` key for a desktop scan
+        // trade. It must be accepted as the precreate product instead of
+        // failing the adapter's product declaration.
+        assert!(super::ALIPAY_CAPABILITIES.supports_product("alipay"));
+        assert_eq!(
+            super::alipay_method_for_key("alipay"),
+            ("alipay.trade.precreate", Some("qr_code"))
+        );
+        let biz = build_alipay_biz_content(
+            "OT-ALIPAY",
+            100,
+            "Order",
+            Some("100001"),
+            None,
+            "alipay",
+            &serde_json::json!({}),
+            None,
+        )
+        .expect("legacy alipay biz content");
+        assert!(biz.get("product_code").is_none());
+    }
+
+    #[test]
     fn refund_amount_is_bounded_by_the_captured_total_before_signing() {
         assert!(super::validate_alipay_refund_request(100, Some(100), Some("CNY")).is_ok());
         // No total metadata keeps the historical behaviour (the database owns
@@ -928,7 +964,10 @@ mod tests {
     fn a_non_cny_refund_is_rejected_because_the_amount_is_cny_format() {
         let error = super::validate_alipay_refund_request(10, None, Some("USD"))
             .expect_err("non-CNY refund must be rejected");
-        assert!(format!("{error:?}").to_lowercase().contains("cny"), "unexpected: {error:?}");
+        assert!(
+            format!("{error:?}").to_lowercase().contains("cny"),
+            "unexpected: {error:?}"
+        );
         assert!(super::validate_alipay_refund_request(10, None, Some("cny")).is_ok());
     }
     #[test]
@@ -991,7 +1030,6 @@ mod tests {
         pairs.push("sign_type=RSA2".to_owned());
         pairs.join("&").into_bytes()
     }
-
 
     fn notify_fields() -> Vec<(&'static str, &'static str)> {
         vec![
@@ -1090,11 +1128,8 @@ mod tests {
                 sandbox: false,
             },
             std::sync::Arc::new(
-                super::RsaAlipaySigner::from_pem(
-                    &notify_keypair().0,
-                    &notify_keypair().1,
-                )
-                .expect("signer"),
+                super::RsaAlipaySigner::from_pem(&notify_keypair().0, &notify_keypair().1)
+                    .expect("signer"),
             ),
         )
         .expect("adapter");
@@ -1117,20 +1152,44 @@ mod tests {
         // so both web products were unusable in production until it was sent.
         let metadata = serde_json::json!({"buyer_id": "2088000000000000"});
         let pc = build_alipay_biz_content(
-            "OT-1", 100, "Order", Some("100001"), None, "alipay_pc", &metadata, None,
+            "OT-1",
+            100,
+            "Order",
+            Some("100001"),
+            None,
+            "alipay_pc",
+            &metadata,
+            None,
         )
         .expect("page.pay biz content");
-        assert_eq!(pc["product_code"], serde_json::json!("FAST_INSTANT_TRADE_PAY"));
+        assert_eq!(
+            pc["product_code"],
+            serde_json::json!("FAST_INSTANT_TRADE_PAY")
+        );
         let wap = build_alipay_biz_content(
-            "OT-2", 100, "Order", Some("100001"), None, "alipay_wap", &metadata, None,
+            "OT-2",
+            100,
+            "Order",
+            Some("100001"),
+            None,
+            "alipay_wap",
+            &metadata,
+            None,
         )
         .expect("wap.pay biz content");
         assert_eq!(wap["product_code"], serde_json::json!("QUICK_WAP_WAY"));
         // The scan/App/JSAPI products take no discriminator; sending one would
         // make the gateway reject the call as an unexpected parameter.
-        for key in ["alipay_qr", "alipay_app", "alipay_jsapi"] {
+        for key in ["alipay", "alipay_qr", "alipay_app", "alipay_jsapi"] {
             let biz = build_alipay_biz_content(
-                "OT-3", 100, "Order", Some("100001"), None, key, &metadata, None,
+                "OT-3",
+                100,
+                "Order",
+                Some("100001"),
+                None,
+                key,
+                &metadata,
+                None,
             )
             .expect("biz content");
             assert!(

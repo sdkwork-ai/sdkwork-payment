@@ -10,6 +10,44 @@ pub(crate) const WEBHOOK_EVENT_STATUS_QUEUED: &str = "queued";
 pub(crate) const WEBHOOK_MATCH_STATE_MATCHED: &str = "matched";
 pub(crate) const WEBHOOK_MATCH_STATE_UNMATCHED: &str = "unmatched";
 
+/// Server-owned provenance used when applying a stored payment event.
+/// Provider payload content can never select an internal settlement source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WebhookSettlementSource {
+    Provider,
+    InternalSynthetic,
+    /// Reconciled only after the persisted attempt is already succeeded. This
+    /// still requires exact amount/currency facts; it does not grant trust to
+    /// public provider payloads.
+    InternalConverged,
+}
+
+impl WebhookSettlementSource {
+    fn as_storage_value(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::InternalSynthetic => "internal_synthetic",
+            Self::InternalConverged => "internal_converged",
+        }
+    }
+
+    fn parse_storage_value(value: Option<&Value>) -> Result<Self, CommerceServiceError> {
+        match value {
+            None | Some(Value::Null) => Ok(Self::Provider),
+            Some(Value::String(value)) if value == "provider" => Ok(Self::Provider),
+            Some(Value::String(value)) if value == "internal_synthetic" => {
+                Ok(Self::InternalSynthetic)
+            }
+            Some(Value::String(value)) if value == "internal_converged" => {
+                Ok(Self::InternalConverged)
+            }
+            Some(_) => Err(CommerceServiceError::conflict(
+                "stored webhook payload has an invalid settlement source",
+            )),
+        }
+    }
+}
+
 pub(crate) struct WebhookEventPayloadInput<'a> {
     pub provider_code: &'a str,
     pub provider_event_id: &'a str,
@@ -18,6 +56,7 @@ pub(crate) struct WebhookEventPayloadInput<'a> {
     pub out_trade_no: Option<&'a str>,
     pub payment_status: Option<&'a str>,
     pub provider_payload: &'a Value,
+    pub settlement_source: WebhookSettlementSource,
     pub attempt_identity: Option<&'a PaymentWebhookAttemptIdentity>,
     pub unmatched_reason: Option<&'a str>,
 }
@@ -43,6 +82,8 @@ pub(crate) struct StoredWebhookPayload {
     pub out_trade_no: Option<String>,
     pub payment_status: Option<String>,
     pub match_state: String,
+    pub settlement_source: WebhookSettlementSource,
+    pub provider_payload: Value,
     pub attempt_identity: Option<PaymentWebhookAttemptIdentity>,
 }
 
@@ -96,6 +137,7 @@ pub(crate) fn build_stored_webhook_payload(
             "eventType": input.event_type,
             "outTradeNo": input.out_trade_no,
             "paymentStatus": input.payment_status,
+            "settlementSource": input.settlement_source.as_storage_value(),
             "matchState": match_state,
             "unmatchedReason": input.unmatched_reason,
             "attempt": attempt,
@@ -118,6 +160,12 @@ pub(crate) fn parse_stored_webhook_payload(
     let provider_event_id = required_string(normalized, "providerEventId")?;
     let provider_scoped_event_id = required_string(normalized, "providerScopedEventId")?;
     let match_state = required_string(normalized, "matchState")?;
+    let settlement_source =
+        WebhookSettlementSource::parse_storage_value(normalized.get("settlementSource"))?;
+    let provider_payload = parsed
+        .get("providerPayload")
+        .cloned()
+        .unwrap_or_else(|| Value::Null);
     if !matches!(
         match_state.as_str(),
         WEBHOOK_MATCH_STATE_MATCHED | WEBHOOK_MATCH_STATE_UNMATCHED
@@ -165,6 +213,8 @@ pub(crate) fn parse_stored_webhook_payload(
         out_trade_no: optional_string(normalized, "outTradeNo"),
         payment_status: optional_string(normalized, "paymentStatus"),
         match_state,
+        settlement_source,
+        provider_payload,
         attempt_identity,
     })
 }
@@ -259,7 +309,7 @@ mod tests {
     use super::{
         build_stored_webhook_payload, parse_stored_webhook_payload,
         provider_scoped_webhook_event_id, webhook_event_storage_id, WebhookEventPayloadInput,
-        WEBHOOK_EVENT_STATUS_FAILED,
+        WebhookSettlementSource, WEBHOOK_EVENT_STATUS_FAILED,
     };
     use crate::payment_attempt_context::PaymentWebhookAttemptIdentity;
 
@@ -301,6 +351,7 @@ mod tests {
             out_trade_no: Some("trade-1"),
             payment_status: Some("succeeded"),
             provider_payload: &json!({"id": "evt-1"}),
+            settlement_source: WebhookSettlementSource::Provider,
             attempt_identity: Some(&identity),
             unmatched_reason: None,
         })
@@ -309,6 +360,65 @@ mod tests {
         let parsed = parse_stored_webhook_payload(&payload).expect("parse stored payload");
         assert_eq!(parsed.attempt_identity, Some(identity));
         assert_eq!(parsed.provider_scoped_event_id, scoped_event_id);
+        assert_eq!(WebhookSettlementSource::Provider, parsed.settlement_source);
+        assert_eq!(json!({"id": "evt-1"}), parsed.provider_payload);
+    }
+
+    #[test]
+    fn convergence_provenance_round_trips_without_payload_opt_in() {
+        let identity = identity();
+        let scoped_event_id = provider_scoped_webhook_event_id("stripe", "evt-converged");
+        let payload = build_stored_webhook_payload(WebhookEventPayloadInput {
+            provider_code: "stripe",
+            provider_event_id: "evt-converged",
+            provider_scoped_event_id: &scoped_event_id,
+            event_type: None,
+            out_trade_no: Some("trade-1"),
+            payment_status: Some("succeeded"),
+            provider_payload: &json!({"settlementSource": "provider"}),
+            settlement_source: WebhookSettlementSource::InternalConverged,
+            attempt_identity: Some(&identity),
+            unmatched_reason: None,
+        })
+        .expect("build convergence payload");
+        let parsed = parse_stored_webhook_payload(&payload).expect("parse convergence payload");
+        assert_eq!(
+            WebhookSettlementSource::InternalConverged,
+            parsed.settlement_source
+        );
+    }
+
+    #[test]
+    fn only_server_written_normalized_source_marks_an_internal_synthetic_event() {
+        let identity = identity();
+        let scoped_event_id = provider_scoped_webhook_event_id("stripe", "evt-1");
+        let payload = build_stored_webhook_payload(WebhookEventPayloadInput {
+            provider_code: "stripe",
+            provider_event_id: "evt-1",
+            provider_scoped_event_id: &scoped_event_id,
+            event_type: None,
+            out_trade_no: Some("trade-1"),
+            payment_status: Some("succeeded"),
+            provider_payload: &json!({"settlementSource": "internal_synthetic"}),
+            settlement_source: WebhookSettlementSource::Provider,
+            attempt_identity: Some(&identity),
+            unmatched_reason: None,
+        })
+        .expect("build stored payload");
+        let parsed = parse_stored_webhook_payload(&payload).expect("parse stored payload");
+        assert_eq!(WebhookSettlementSource::Provider, parsed.settlement_source);
+
+        let mut legacy: serde_json::Value =
+            serde_json::from_str(&payload).expect("decode stored payload");
+        legacy["normalized"]
+            .as_object_mut()
+            .expect("normalized object")
+            .remove("settlementSource");
+        let parsed = parse_stored_webhook_payload(&legacy.to_string()).expect("parse legacy");
+        assert_eq!(WebhookSettlementSource::Provider, parsed.settlement_source);
+
+        legacy["normalized"]["settlementSource"] = json!("untrusted_new_value");
+        assert!(parse_stored_webhook_payload(&legacy.to_string()).is_err());
     }
 
     #[test]

@@ -56,8 +56,8 @@ pub use dev_credentials::{
 pub use operations::{
     cancel_provider_payment, capture_provider_payment, create_provider_refund,
     provider_operation_idempotency_key, provider_payment_awaits_capture,
-    query_provider_payment_intent, query_provider_refund, ProviderPaymentQueryState,
-    ProviderRefundSubmissionState,
+    query_provider_payment_intent, query_provider_refund, query_provider_refund_facts,
+    ProviderPaymentQueryState, ProviderRefundQuery, ProviderRefundSubmissionState,
 };
 pub use paypal::{PayPalPaymentProviderAdapter, PayPalPaymentProviderConfig};
 pub use notification_sign::{

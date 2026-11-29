@@ -4,9 +4,8 @@ use sdkwork_contract_service::CommerceServiceError;
 use serde_json::json;
 
 use crate::adapter::{
-    PaymentAdapterOperation,
-    normalize_provider_code, PaymentCancelPaymentIntentRequest, PaymentCreateRefundRequest,
-    PaymentQueryRefundRequest,
+    normalize_provider_code, PaymentAdapterOperation, PaymentCancelPaymentIntentRequest,
+    PaymentCreateRefundRequest, PaymentQueryRefundRequest,
 };
 use crate::error::ProviderError;
 use crate::money::money_to_minor;
@@ -80,8 +79,11 @@ fn cancel_error_means_trade_is_absent(provider_code: &str, error: &ProviderError
                 || (message.contains("PAYMENT_INTENT_UNEXPECTED_STATE")
                     && message.contains("STATUS OF CANCELED"))
         }
-        "paypal" => message.contains("HTTP 404")
-            && (message.contains("INVALID_RESOURCE_ID") || message.contains("RESOURCE_NOT_FOUND")),
+        "paypal" => {
+            message.contains("HTTP 404")
+                && (message.contains("INVALID_RESOURCE_ID")
+                    || message.contains("RESOURCE_NOT_FOUND"))
+        }
         _ => false,
     }
 }
@@ -91,6 +93,19 @@ pub enum ProviderRefundSubmissionState {
     Processing,
     Succeeded,
     Failed,
+}
+
+/// Provider-verified facts from a refund query.
+///
+/// `amount_minor` is the refund amount in smallest units; `currency` is the
+/// provider's normalized ISO currency. Neither field is filled from local
+/// payment/refund records: a terminal result without them cannot be used for
+/// settlement.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ProviderRefundQuery {
+    pub state: ProviderRefundSubmissionState,
+    pub amount_minor: Option<i64>,
+    pub currency: Option<String>,
 }
 
 /// Submits a refund to the channel.
@@ -128,7 +143,8 @@ pub async fn create_provider_refund(
         provider_refund_reference(&provider_code, out_trade_no, provider_transaction_id)?;
     let idempotency_key =
         provider_operation_idempotency_key("refund", &provider_code, &[out_trade_no, refund_no]);
-    let notify_url = crate::notify_url::refund_notify_url_for_channel(&provider_code, refund_notify_url);
+    let notify_url =
+        crate::notify_url::refund_notify_url_for_channel(&provider_code, refund_notify_url);
     let outcome = adapter
         .create_refund(PaymentCreateRefundRequest {
             payment_intent_id: Some(payment_reference.to_owned()),
@@ -231,7 +247,10 @@ pub fn provider_payment_awaits_capture(provider_code: &str, raw_status: Option<&
         return false;
     }
     matches!(
-        raw_status.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        raw_status
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
         Some("approved")
     )
 }
@@ -265,15 +284,9 @@ pub async fn capture_provider_payment(
     }
     // A caller without its own retry identity still gets one: the capture is
     // the operation that moves money, so an un-keyed retry must be impossible.
-    let idempotency_key = idempotency_key
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            provider_operation_idempotency_key(
-                "capture",
-                &provider_code,
-                &[provider_order_id],
-            )
-        });
+    let idempotency_key = idempotency_key.map(str::to_owned).unwrap_or_else(|| {
+        provider_operation_idempotency_key("capture", &provider_code, &[provider_order_id])
+    });
     let outcome = adapter
         .capture_payment_intent(crate::adapter::PaymentCapturePaymentIntentRequest {
             payment_intent_id: Some(provider_order_id.to_owned()),
@@ -335,8 +348,11 @@ fn payment_query_error_means_not_found(provider_code: &str, error: &ProviderErro
                 && (message.contains("ORDER_NOT_EXIST") || message.contains("RESOURCE_NOT_EXISTS"))
         }
         "alipay" => message.contains("ACQ.TRADE_NOT_EXIST"),
-        "paypal" => message.contains("HTTP 404")
-            && (message.contains("INVALID_RESOURCE_ID") || message.contains("RESOURCE_NOT_FOUND")),
+        "paypal" => {
+            message.contains("HTTP 404")
+                && (message.contains("INVALID_RESOURCE_ID")
+                    || message.contains("RESOURCE_NOT_FOUND"))
+        }
         _ => false,
     }
 }
@@ -348,9 +364,36 @@ pub async fn query_provider_refund(
     provider_transaction_id: Option<&str>,
     refund_no: &str,
 ) -> Result<Option<ProviderRefundSubmissionState>, CommerceServiceError> {
+    Ok(query_provider_refund_facts(
+        registry,
+        provider_code,
+        out_trade_no,
+        provider_transaction_id,
+        refund_no,
+    )
+    .await?
+    .map(|query| query.state))
+}
+
+/// Queries a refund and preserves the provider's amount/currency facts.
+///
+/// The sandbox has no remote response; its state-only result intentionally
+/// carries no settlement facts. Sandbox compensation uses its own legitimate
+/// local facts instead of treating these absent fields as provider evidence.
+pub async fn query_provider_refund_facts(
+    registry: &PaymentProviderRegistry,
+    provider_code: &str,
+    out_trade_no: &str,
+    provider_transaction_id: Option<&str>,
+    refund_no: &str,
+) -> Result<Option<ProviderRefundQuery>, CommerceServiceError> {
     let provider_code = normalize_provider_code(provider_code);
     if provider_code == "sandbox" || provider_code.is_empty() {
-        return Ok(Some(ProviderRefundSubmissionState::Succeeded));
+        return Ok(Some(ProviderRefundQuery {
+            state: ProviderRefundSubmissionState::Succeeded,
+            amount_minor: None,
+            currency: None,
+        }));
     }
     let adapter = registry.resolve(&provider_code).ok_or_else(|| {
         CommerceServiceError::provider_unavailable(format!(
@@ -371,13 +414,74 @@ pub async fn query_provider_refund(
         })
         .await;
     match result {
-        Ok(outcome) => Ok(Some(provider_refund_submission_state(
+        Ok(outcome) => Ok(Some(provider_refund_query(
             &provider_code,
             outcome.raw_status.as_deref(),
+            &outcome.payload,
         ))),
         Err(error) if refund_query_error_means_not_found(&provider_code, &error) => Ok(None),
         Err(error) => Err(error.into()),
     }
+}
+
+fn provider_refund_query(
+    provider_code: &str,
+    raw_status: Option<&str>,
+    payload: &serde_json::Value,
+) -> ProviderRefundQuery {
+    let amount = match provider_code {
+        "stripe" => payload.get("amount").and_then(serde_json::Value::as_i64),
+        "wechat_pay" => payload
+            .pointer("/amount/refund")
+            .and_then(serde_json::Value::as_i64),
+        "alipay" => payload
+            .get("refund_amount")
+            .and_then(serde_json::Value::as_str)
+            .and_then(major_decimal_to_minor),
+        "paypal" => payload
+            .pointer("/amount/value")
+            .and_then(serde_json::Value::as_str)
+            .and_then(major_decimal_to_minor),
+        _ => None,
+    };
+    let currency = match provider_code {
+        "stripe" | "alipay" => payload
+            .get("currency")
+            .or_else(|| payload.get("currency_code"))
+            .and_then(serde_json::Value::as_str),
+        "wechat_pay" => payload
+            .pointer("/amount/currency")
+            .and_then(serde_json::Value::as_str),
+        "paypal" => payload
+            .pointer("/amount/currency_code")
+            .and_then(serde_json::Value::as_str),
+        _ => None,
+    }
+    .map(|value| value.trim().to_ascii_uppercase())
+    .filter(|value| value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic()));
+    ProviderRefundQuery {
+        state: provider_refund_submission_state(provider_code, raw_status),
+        amount_minor: amount,
+        currency,
+    }
+}
+
+fn major_decimal_to_minor(value: &str) -> Option<i64> {
+    let (whole, fraction) = value.trim().split_once('.').unwrap_or((value.trim(), ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.len() > 2
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = whole.parse::<i64>().ok()?;
+    let fraction = if fraction.is_empty() {
+        0
+    } else {
+        format!("{fraction:0<2}").parse().ok()?
+    };
+    whole.checked_mul(100)?.checked_add(fraction)
 }
 
 fn provider_refund_submission_state(
@@ -443,8 +547,11 @@ fn refund_query_error_means_not_found(provider_code: &str, error: &ProviderError
                 || message.contains("ACQ.REFUND_NOT_EXIST")
                 || message.contains("ACQ.REFUND_RECORD_NOT_EXIST")
         }
-        "paypal" => message.contains("HTTP 404")
-            && (message.contains("INVALID_RESOURCE_ID") || message.contains("RESOURCE_NOT_FOUND")),
+        "paypal" => {
+            message.contains("HTTP 404")
+                && (message.contains("INVALID_RESOURCE_ID")
+                    || message.contains("RESOURCE_NOT_FOUND"))
+        }
         _ => false,
     }
 }
@@ -570,6 +677,75 @@ mod tests {
     }
 
     #[test]
+    fn refund_query_keeps_provider_amount_and_currency_facts() {
+        for (provider, status, payload, amount) in [
+            (
+                "stripe",
+                "succeeded",
+                serde_json::json!({"amount": 1250, "currency": "usd"}),
+                1250,
+            ),
+            (
+                "wechat_pay",
+                "SUCCESS",
+                serde_json::json!({"amount": {"refund": 1250, "currency": "cny"}}),
+                1250,
+            ),
+            (
+                "alipay",
+                "REFUND_SUCCESS",
+                serde_json::json!({"refund_amount": "12.50", "currency": "cny"}),
+                1250,
+            ),
+            (
+                "paypal",
+                "COMPLETED",
+                serde_json::json!({"amount": {"value": "12.50", "currency_code": "USD"}}),
+                1250,
+            ),
+        ] {
+            let query = provider_refund_query(provider, Some(status), &payload);
+            assert_eq!(query.state, ProviderRefundSubmissionState::Succeeded);
+            assert_eq!(query.amount_minor, Some(amount), "{provider}");
+            assert!(query.currency.is_some(), "{provider}");
+        }
+    }
+
+    #[test]
+    fn terminal_refund_query_never_invents_missing_currency() {
+        for (provider, payload, status) in [
+            (
+                "stripe",
+                serde_json::json!({"amount": 1250, "status": "succeeded"}),
+                "succeeded",
+            ),
+            (
+                "wechat_pay",
+                serde_json::json!({"status": "SUCCESS", "amount": {"refund": 1250}}),
+                "SUCCESS",
+            ),
+            (
+                "alipay",
+                serde_json::json!({"refund_status": "REFUND_SUCCESS", "refund_amount": "12.50"}),
+                "REFUND_SUCCESS",
+            ),
+            (
+                "paypal",
+                serde_json::json!({"status": "COMPLETED", "amount": {"value": "12.50"}}),
+                "COMPLETED",
+            ),
+        ] {
+            let query = provider_refund_query(provider, Some(status), &payload);
+            assert_eq!(query.state, ProviderRefundSubmissionState::Succeeded);
+            assert_eq!(query.amount_minor, Some(1250));
+            assert_eq!(
+                query.currency, None,
+                "{provider} must fail closed without provider currency"
+            );
+        }
+    }
+
+    #[test]
     fn provider_trade_not_found_is_an_idempotent_cancel_result() {
         for (provider_code, message) in [
             ("wechat_pay", r#"HTTP 404: {"code":"ORDER_NOT_EXIST"}"#),
@@ -651,15 +827,30 @@ mod tests {
 
     #[test]
     fn only_a_paypal_approval_awaits_a_capture() {
-        assert!(super::provider_payment_awaits_capture("paypal", Some("approved")));
-        assert!(super::provider_payment_awaits_capture(" PayPal ", Some(" APPROVED ")));
+        assert!(super::provider_payment_awaits_capture(
+            "paypal",
+            Some("approved")
+        ));
+        assert!(super::provider_payment_awaits_capture(
+            " PayPal ",
+            Some(" APPROVED ")
+        ));
         // Money already moved, or not approved yet: nothing to capture.
-        assert!(!super::provider_payment_awaits_capture("paypal", Some("completed")));
-        assert!(!super::provider_payment_awaits_capture("paypal", Some("created")));
+        assert!(!super::provider_payment_awaits_capture(
+            "paypal",
+            Some("completed")
+        ));
+        assert!(!super::provider_payment_awaits_capture(
+            "paypal",
+            Some("created")
+        ));
         assert!(!super::provider_payment_awaits_capture("paypal", None));
         // Every other channel captures in its own flow.
         for provider in ["stripe", "alipay", "wechat_pay", "sandbox"] {
-            assert!(!super::provider_payment_awaits_capture(provider, Some("approved")));
+            assert!(!super::provider_payment_awaits_capture(
+                provider,
+                Some("approved")
+            ));
         }
     }
 

@@ -42,6 +42,7 @@ pub struct ClaimedPaymentAttempt {
     pub provider_transaction_id: Option<String>,
     pub provider_account_id: Option<String>,
     pub amount: String,
+    pub currency_code: String,
 }
 
 /// A claimed refund awaiting PSP submission retry or status query.
@@ -127,7 +128,7 @@ pub async fn claim_due_payment_attempts_postgres(
                pa.order_id, pa.payment_intent_id, pa.provider_code, pa.out_trade_no,
                pa.channel_id, pa.provider_transaction_id,
                COALESCE(NULLIF(pa.callback_payload->>'providerAccountId', ''), NULL) AS provider_account_id,
-               CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount
+               CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount, pa.currency_code
         FROM commerce_payment_attempt pa
         WHERE pa.tenant_id = CAST($1 AS TEXT)
           AND ((pa.organization_id = CAST($2 AS TEXT)) OR (pa.organization_id = '0' AND $2 IS NULL))
@@ -163,6 +164,7 @@ pub async fn claim_due_payment_attempts_postgres(
             provider_transaction_id: optional_string_cell(row, "provider_transaction_id"),
             provider_account_id: optional_string_cell(row, "provider_account_id"),
             amount: string_cell(row, "amount"),
+            currency_code: string_cell(row, "currency_code"),
         })
         .collect::<Vec<_>>();
     let fresh_ids: Vec<String> = claimed.iter().map(|claim| claim.id.clone()).collect();
@@ -219,7 +221,7 @@ pub async fn claim_succeeded_unsettled_payment_attempts_postgres(
                pa.order_id, pa.payment_intent_id, pa.provider_code, pa.out_trade_no,
                pa.channel_id, pa.provider_transaction_id,
                COALESCE(NULLIF(pa.callback_payload->>'providerAccountId', ''), NULL) AS provider_account_id,
-               CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount
+               CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount, pa.currency_code
         FROM commerce_payment_attempt pa
         JOIN commerce_order o
           ON o.id = pa.order_id
@@ -259,6 +261,7 @@ pub async fn claim_succeeded_unsettled_payment_attempts_postgres(
             provider_transaction_id: optional_string_cell(row, "provider_transaction_id"),
             provider_account_id: optional_string_cell(row, "provider_account_id"),
             amount: string_cell(row, "amount"),
+            currency_code: string_cell(row, "currency_code"),
         })
         .collect::<Vec<_>>();
     tx.commit()
@@ -364,7 +367,7 @@ pub async fn load_claim_attempt_provider_context_postgres(
                pa.channel_id, pa.provider_transaction_id,
                COALESCE(NULLIF(pa.callback_payload->>'providerAccountId', ''), NULL) AS provider_account_id,
                CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount,
-               pa.callback_payload
+               pa.currency_code, pa.callback_payload
         FROM commerce_payment_attempt pa
         WHERE pa.id = CAST($1 AS TEXT)
           AND pa.deleted_at IS NULL
@@ -396,6 +399,7 @@ pub async fn load_claim_attempt_provider_context_postgres(
         provider_transaction_id,
         provider_account_id: optional_string_cell(&row, "provider_account_id"),
         amount: string_cell(&row, "amount"),
+        currency_code: row.try_get("currency_code").ok(),
     }))
 }
 
@@ -412,6 +416,7 @@ pub struct ClaimAttemptProviderContext {
     pub provider_transaction_id: Option<String>,
     pub provider_account_id: Option<String>,
     pub amount: String,
+    pub currency_code: Option<String>,
 }
 
 fn optional_string_cell(row: &sqlx::postgres::PgRow, column: &str) -> Option<String> {

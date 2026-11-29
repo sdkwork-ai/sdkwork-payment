@@ -65,7 +65,9 @@ pub async fn record_admin_audit_event_postgres(
     event: &AdminAuditEvent<'_>,
 ) -> Result<(), CommerceServiceError> {
     let mut transaction = pool.begin().await.map_err(|error| {
-        CommerceServiceError::storage(format!("failed to begin payment audit transaction: {error}"))
+        CommerceServiceError::storage(format!(
+            "failed to begin payment audit transaction: {error}"
+        ))
     })?;
     record_admin_audit_event_in_transaction(&mut transaction, event).await?;
     transaction.commit().await.map_err(|error| {
@@ -73,10 +75,11 @@ pub async fn record_admin_audit_event_postgres(
     })
 }
 
-/// Most recent audit events for a tenant, newest first.
+/// Most recent audit events for one trusted tenant/organization scope, newest first.
 pub async fn list_admin_audit_events_postgres(
     pool: &PgPool,
     tenant_id: &str,
+    organization_id: Option<&str>,
     limit: i64,
 ) -> Result<Vec<Value>, CommerceServiceError> {
     let rows = sqlx::query(
@@ -85,11 +88,13 @@ pub async fn list_admin_audit_events_postgres(
                 TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at \
          FROM commerce_payment_admin_audit_log \
          WHERE tenant_id = CAST($1 AS TEXT) \
+           AND organization_id = CAST($3 AS TEXT) \
          ORDER BY created_at DESC, id DESC \
          LIMIT $2",
     )
     .bind(tenant_id)
     .bind(limit.clamp(1, 200))
+    .bind(organization_id_or_platform(organization_id))
     .fetch_all(pool)
     .await
     .map_err(|error| {
@@ -130,18 +135,23 @@ fn organization_id_or_platform<'a>(organization_id: Option<&'a str>) -> &'a str 
         .unwrap_or("0")
 }
 
-/// Number of recorded admin events for a tenant.
+/// Number of recorded admin events for one trusted tenant/organization scope.
 pub async fn count_admin_audit_events_postgres(
     pool: &PgPool,
     tenant_id: &str,
+    organization_id: Option<&str>,
 ) -> Result<i64, CommerceServiceError> {
     sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM commerce_payment_admin_audit_log WHERE tenant_id = CAST($1 AS TEXT)",
+        "SELECT COUNT(*) FROM commerce_payment_admin_audit_log \
+         WHERE tenant_id = CAST($1 AS TEXT) AND organization_id = CAST($2 AS TEXT)",
     )
     .bind(tenant_id)
+    .bind(organization_id_or_platform(organization_id))
     .fetch_one(pool)
     .await
     .map_err(|error| {
-        CommerceServiceError::storage(format!("failed to count payment admin audit events: {error}"))
+        CommerceServiceError::storage(format!(
+            "failed to count payment admin audit events: {error}"
+        ))
     })
 }

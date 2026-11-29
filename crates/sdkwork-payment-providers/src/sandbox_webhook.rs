@@ -4,22 +4,40 @@
 //! create/cancel/refund operations are no-ops in `operations.rs`. The only
 //! adapter surface that can be reached is webhook ingestion (order settlement
 //! routes call `registry.resolve(provider_code)` and then verify/normalize).
-//! This adapter accepts every sandbox webhook body without signature
-//! verification and normalizes the payment status from the body, so local
-//! development can simulate a PSP payment-success callback end to end
-//! (order settlement → Token Bank ledger credit).
+//! Anonymous public webhooks always fail verification. Local development
+//! simulates callbacks through the authenticated internal ingestion route,
+//! which preserves the same order-settlement pipeline without letting public
+//! input choose payment failure/closure states.
 
 use serde_json::{json, Value};
 
 use crate::adapter::{
-    PaymentAdapterFuture, PaymentAdapterOperation, PaymentCancelPaymentIntentRequest,
-    PaymentCreateIntentRequest, PaymentCreateRefundRequest, PaymentNormalizeWebhookRequest,
-    PaymentNormalizedWebhookEvent, PaymentProviderAdapter, PaymentProviderCapabilities,
-    PaymentProviderOperationOutcome, PaymentQueryPaymentIntentRequest, PaymentQueryRefundRequest,
-    PaymentVerifyWebhookRequest, PaymentWebhookVerificationOutcome, CurrencyPolicy,
+    CurrencyPolicy, PaymentAdapterFuture, PaymentAdapterOperation,
+    PaymentCancelPaymentIntentRequest, PaymentCreateIntentRequest, PaymentCreateRefundRequest,
+    PaymentNormalizeWebhookRequest, PaymentNormalizedWebhookEvent, PaymentProviderAdapter,
+    PaymentProviderCapabilities, PaymentProviderOperationOutcome, PaymentQueryPaymentIntentRequest,
+    PaymentQueryRefundRequest, PaymentVerifyWebhookRequest, PaymentWebhookVerificationOutcome,
     RefundMode,
 };
 use crate::error::ProviderError;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn anonymous_sandbox_webhooks_fail_closed() {
+        let outcome = SandboxWebhookPaymentProviderAdapter::new()
+            .verify_webhook(PaymentVerifyWebhookRequest {
+                headers: Vec::new(),
+                body: br#"{"outTradeNo":"trade-1","status":"failed"}"#.to_vec(),
+                metadata: json!({}),
+            })
+            .await
+            .expect("verification result");
+        assert!(!outcome.verified);
+    }
+}
 
 const SANDBOX_WEBHOOK_OPERATIONS: &[PaymentAdapterOperation] = &[
     PaymentAdapterOperation::VerifyWebhook,
@@ -102,7 +120,9 @@ impl PaymentProviderAdapter for SandboxWebhookPaymentProviderAdapter {
     ) -> PaymentAdapterFuture<'a, PaymentWebhookVerificationOutcome> {
         Box::pin(async move {
             Ok(PaymentWebhookVerificationOutcome {
-                verified: true,
+                // Unsigned anonymous input can never move money. Dev/test
+                // simulations use the authenticated internal ingestion route.
+                verified: false,
                 provider_event_id: None,
             })
         })

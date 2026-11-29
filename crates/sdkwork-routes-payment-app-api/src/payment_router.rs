@@ -180,6 +180,10 @@ struct CreatePaymentRequest {
     payment_scene: Option<String>,
     #[serde(rename = "productType", alias = "product_type")]
     product_type: Option<String>,
+    #[serde(rename = "appArchitecture", alias = "app_architecture")]
+    app_architecture: Option<String>,
+    #[serde(rename = "osFamily", alias = "os_family")]
+    os_family: Option<String>,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -951,6 +955,12 @@ async fn create_payment(
         .unwrap_or_else(|| "wechat_native".to_owned());
     let payment_scene = body.payment_scene.clone().or(body.product_type.clone());
     let mut payment_metadata = serde_json::json!({});
+    if let Some(architecture) = body.app_architecture.as_deref() {
+        payment_metadata["appArchitecture"] = serde_json::json!(architecture);
+    }
+    if let Some(os_family) = body.os_family.as_deref() {
+        payment_metadata["osFamily"] = serde_json::json!(os_family);
+    }
     if let Some(client_ip) = body
         .client_ip
         .as_deref()

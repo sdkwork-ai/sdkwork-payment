@@ -27,6 +27,8 @@ pub struct CheckoutSceneProduct {
 ///
 /// An architecture-specific rule never matches a different architecture, so
 /// `ios` can be pinned to `wechat_app` while Android keeps the H5 fallback.
+/// Organization rules are considered first; when none matches, the platform
+/// (`organization_id = '0'`) rules provide the inherited default.
 pub async fn resolve_checkout_scene_product_postgres(
     pool: &PgPool,
     tenant_id: &str,
@@ -61,7 +63,7 @@ pub async fn resolve_checkout_scene_product_postgres(
                 priority \
          FROM commerce_payment_checkout_scene_policy \
          WHERE tenant_id = CAST($1 AS TEXT) \
-           AND organization_id = CAST($2 AS TEXT) \
+           AND (organization_id = CAST($2 AS TEXT) OR organization_id = '0') \
            AND deleted_at IS NULL \
            AND status = 'active' \
            AND LOWER(scene) = $3 \
@@ -73,6 +75,7 @@ pub async fn resolve_checkout_scene_product_postgres(
                     AND LOWER(COALESCE(NULLIF(os_family, ''), 'any')) = 'any') \
            ) \
          ORDER BY \
+           CASE WHEN organization_id = CAST($2 AS TEXT) THEN 0 ELSE 1 END ASC, \
            CASE \
                WHEN os_family IS NOT NULL AND os_family <> '' AND os_family <> 'any' THEN 0 \
                WHEN app_architecture IS NOT NULL AND app_architecture <> '' AND app_architecture <> 'any' THEN 1 \
@@ -97,7 +100,9 @@ pub async fn resolve_checkout_scene_product_postgres(
         return Ok(None);
     };
     use sqlx::Row;
-    let matched_scope: String = row.try_get("matched_scope").unwrap_or_else(|_| "scene".to_owned());
+    let matched_scope: String = row
+        .try_get("matched_scope")
+        .unwrap_or_else(|_| "scene".to_owned());
     Ok(Some(CheckoutSceneProduct {
         product_code: row.try_get("product_code").unwrap_or_default(),
         matched_scope: match matched_scope.as_str() {
@@ -168,11 +173,17 @@ pub async fn list_checkout_scene_policies_postgres(
         .map(|row| CheckoutScenePolicyRow {
             id: row.try_get("id").unwrap_or_default(),
             scene: row.try_get("scene").unwrap_or_default(),
-            app_architecture: row.try_get("app_architecture").unwrap_or_else(|_| "any".to_owned()),
-            os_family: row.try_get("os_family").unwrap_or_else(|_| "any".to_owned()),
+            app_architecture: row
+                .try_get("app_architecture")
+                .unwrap_or_else(|_| "any".to_owned()),
+            os_family: row
+                .try_get("os_family")
+                .unwrap_or_else(|_| "any".to_owned()),
             payment_method: row.try_get("payment_method").unwrap_or_default(),
             product_code: row.try_get("product_code").unwrap_or_default(),
-            status: row.try_get("status").unwrap_or_else(|_| "active".to_owned()),
+            status: row
+                .try_get("status")
+                .unwrap_or_else(|_| "active".to_owned()),
             priority: row.try_get("priority").unwrap_or(100),
         })
         .collect())
@@ -236,8 +247,12 @@ pub async fn upsert_checkout_scene_policy_in_transaction(
     Ok(CheckoutScenePolicyRow {
         id: row.try_get("id").unwrap_or_default(),
         scene: row.try_get("scene").unwrap_or_default(),
-        app_architecture: row.try_get("app_architecture").unwrap_or_else(|_| "any".to_owned()),
-        os_family: row.try_get("os_family").unwrap_or_else(|_| "any".to_owned()),
+        app_architecture: row
+            .try_get("app_architecture")
+            .unwrap_or_else(|_| "any".to_owned()),
+        os_family: row
+            .try_get("os_family")
+            .unwrap_or_else(|_| "any".to_owned()),
         payment_method: row.try_get("payment_method").unwrap_or_default(),
         product_code: row.try_get("product_code").unwrap_or_default(),
         status: row.try_get("status").unwrap_or_default(),
@@ -297,8 +312,12 @@ pub async fn upsert_checkout_scene_policy_postgres(
     Ok(CheckoutScenePolicyRow {
         id: row.try_get("id").unwrap_or_default(),
         scene: row.try_get("scene").unwrap_or_default(),
-        app_architecture: row.try_get("app_architecture").unwrap_or_else(|_| "any".to_owned()),
-        os_family: row.try_get("os_family").unwrap_or_else(|_| "any".to_owned()),
+        app_architecture: row
+            .try_get("app_architecture")
+            .unwrap_or_else(|_| "any".to_owned()),
+        os_family: row
+            .try_get("os_family")
+            .unwrap_or_else(|_| "any".to_owned()),
         payment_method: row.try_get("payment_method").unwrap_or_default(),
         product_code: row.try_get("product_code").unwrap_or_default(),
         status: row.try_get("status").unwrap_or_default(),

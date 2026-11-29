@@ -95,7 +95,8 @@ async fn creating_an_account_with_credentials_records_who_changed_what() {
             b"payment-audit-test-master-key-material".to_vec(),
         )
         .expect("credential cipher"),
-    ));    const SECRET: &str = "sk-audit-secret-do-not-record";
+    ));
+    const SECRET: &str = "sk-audit-secret-do-not-record";
     let router = backend_payment_admin_router_with_postgres_pool(pool.clone());
     let body = serde_json::json!({
         "accountNo": "acct-audit-1",
@@ -206,17 +207,19 @@ async fn creating_an_account_with_credentials_records_who_changed_what() {
     for (_, actor, resource_type, resource_id, detail) in &recorded {
         assert_eq!("1", actor, "the acting user must be recorded");
         assert_eq!("provider_account", resource_type);
-        assert!(!resource_id.is_empty(), "the audited resource must be named");
+        assert!(
+            !resource_id.is_empty(),
+            "the audited resource must be named"
+        );
         assert!(
             !detail.contains(SECRET),
             "the audit trail must never carry secret material"
         );
     }
     assert!(
-        recorded
-            .iter()
-            .any(|(action, _, _, _, detail)| action == "payment_provider_credential.rotate"
-                && detail.contains("primary_secret")),
+        recorded.iter().any(|(action, _, _, _, detail)| action
+            == "payment_provider_credential.rotate"
+            && detail.contains("primary_secret")),
         "the rotation record must name the changed credential kind"
     );
 
@@ -249,4 +252,57 @@ async fn creating_an_account_with_credentials_records_who_changed_what() {
         !listing.contains(SECRET),
         "the listing must never expose secret material: {listing}"
     );
+}
+
+#[tokio::test]
+async fn audit_queries_are_isolated_by_organization_scope() {
+    let Some(pool) = audit_pool("organization_isolation").await else {
+        return;
+    };
+    for (organization, action) in [
+        (Some("org-a"), "audit.org_a"),
+        (Some("org-b"), "audit.org_b"),
+        (None, "audit.platform"),
+    ] {
+        sdkwork_payment_repository_sqlx::record_admin_audit_event_postgres(
+            &pool,
+            &sdkwork_payment_repository_sqlx::AdminAuditEvent {
+                tenant_id: "100001",
+                organization_id: organization,
+                actor_user_id: "1",
+                action,
+                resource_type: "provider_account",
+                resource_id: "account-1",
+                request_no: None,
+                detail: serde_json::json!({}),
+            },
+        )
+        .await
+        .expect("record scoped audit event");
+    }
+    for (organization, expected, excluded) in [
+        (Some("org-a"), "audit.org_a", "audit.org_b"),
+        (Some("org-b"), "audit.org_b", "audit.org_a"),
+        (None, "audit.platform", "audit.org_a"),
+    ] {
+        let rows = sdkwork_payment_repository_sqlx::list_admin_audit_events_postgres(
+            &pool,
+            "100001",
+            organization,
+            20,
+        )
+        .await
+        .expect("list scoped audit events");
+        let count = sdkwork_payment_repository_sqlx::count_admin_audit_events_postgres(
+            &pool,
+            "100001",
+            organization,
+        )
+        .await
+        .expect("count scoped audit events");
+        assert_eq!(1, count, "scope {organization:?} leaked audit rows");
+        assert_eq!(1, rows.len());
+        assert_eq!(Some(expected), rows[0]["action"].as_str());
+        assert_ne!(Some(excluded), rows[0]["action"].as_str());
+    }
 }
