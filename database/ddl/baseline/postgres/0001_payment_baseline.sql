@@ -1438,3 +1438,49 @@ CREATE INDEX IF NOT EXISTS idx_commerce_payment_event_refund
 
 CREATE INDEX IF NOT EXISTS idx_commerce_payment_event_tenant_time
     ON commerce_payment_event (tenant_id, created_at, id);
+
+-- =============================================================================
+-- Reconciliation executor (folded migration 0014)
+-- =============================================================================
+-- The run row gains the execution lifecycle columns the bounded executor
+-- writes, and a durable mismatch store records every provider divergence.
+-- Reconciliation never mutates an attempt or captured money.
+ALTER TABLE commerce_payment_reconciliation_run
+    ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ NULL;
+ALTER TABLE commerce_payment_reconciliation_run
+    ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ NULL;
+ALTER TABLE commerce_payment_reconciliation_run
+    ADD COLUMN IF NOT EXISTS failure_reason TEXT NULL;
+
+CREATE TABLE IF NOT EXISTS commerce_payment_reconciliation_mismatch (
+    id                      TEXT PRIMARY KEY,
+    tenant_id               TEXT NOT NULL,
+    organization_id         TEXT NOT NULL DEFAULT '0',
+    run_id                  TEXT NOT NULL
+                            REFERENCES commerce_payment_reconciliation_run (id),
+    payment_intent_id       TEXT NULL,
+    payment_attempt_id      TEXT NULL,
+    provider_code           TEXT NOT NULL,
+    provider_transaction_id TEXT NULL,
+    out_trade_no            TEXT NULL,
+    mismatch_kind           TEXT NOT NULL
+                            CHECK (mismatch_kind IN ('amount', 'currency', 'status', 'missing_local', 'missing_provider')),
+    local_status            TEXT NULL
+                            CHECK (local_status IS NULL OR local_status IN ('created', 'pending', 'processing', 'succeeded', 'failed', 'canceled', 'closed')),
+    provider_status         TEXT NULL
+                            CHECK (provider_status IS NULL OR provider_status IN ('pending', 'succeeded', 'failed', 'canceled', 'missing')),
+    local_amount            NUMERIC(18,2) NOT NULL DEFAULT 0,
+    provider_amount         NUMERIC(18,2) NULL,
+    currency_code           TEXT NOT NULL DEFAULT 'CNY',
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_commerce_payment_reconciliation_mismatch_run
+    ON commerce_payment_reconciliation_mismatch (tenant_id, run_id, created_at, id);
+
+CREATE INDEX IF NOT EXISTS idx_commerce_payment_reconciliation_mismatch_intent
+    ON commerce_payment_reconciliation_mismatch (tenant_id, payment_intent_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_commerce_payment_reconciliation_mismatch_attempt_kind
+    ON commerce_payment_reconciliation_mismatch (tenant_id, run_id, payment_attempt_id, mismatch_kind)
+    WHERE payment_attempt_id IS NOT NULL;
