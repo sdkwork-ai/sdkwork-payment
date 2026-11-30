@@ -244,7 +244,7 @@ impl PostgresCommerceRefundStore {
                 provider_transaction_id: None,
                 out_trade_no: Some(&payment_attempt.out_trade_no),
                 amount: &refund_amount,
-                currency_code: &command.currency_code,
+                currency_code: &paid_currency_code,
                 source: if audit.is_some() {
                     PAYMENT_EVENT_SOURCE_ADMIN
                 } else {
