@@ -250,6 +250,7 @@ pub async fn ingest_provider_refund_webhook_postgres(
         Some(refund_no) => {
             apply_webhook_refund_status_postgres(
                 &mut tx,
+                &provider_code,
                 &tenant_id,
                 organization_id.as_deref(),
                 refund_no,
@@ -452,6 +453,7 @@ fn layered_json_string(
 /// refund/payment facts.
 async fn apply_webhook_refund_status_postgres(
     tx: &mut Transaction<'_, Postgres>,
+    provider_code: &str,
     tenant_id: &str,
     organization_id: Option<&str>,
     refund_no: &str,
@@ -494,7 +496,7 @@ async fn apply_webhook_refund_status_postgres(
     let amount = string_cell(&row, "amount");
     let current_status = string_cell(&row, "status");
 
-    let Some(target_status) = map_provider_refund_status_raw(raw_status) else {
+    let Some(target_status) = map_provider_refund_status_raw(provider_code, raw_status) else {
         return Ok(RefundWebhookApply::Applied(IngestedRefundContext {
             refund_id,
             refund_no: refund_no.to_owned(),
@@ -633,24 +635,30 @@ async fn apply_webhook_refund_status_postgres(
 /// Maps the raw provider refund status (refund_status field value or event
 /// type suffix) to a commerce refund status; `None` keeps the refund
 /// untouched but still reports its current state.
-fn map_provider_refund_status_raw(raw_status: Option<&str>) -> Option<&'static str> {
+///
+/// The status vocabulary belongs to the notifying provider, exactly like
+/// `map_provider_payment_status`: a WeChat payload must not be decoded with the
+/// Stripe or Alipay vocabulary (and vice versa), because a status one provider
+/// does not define would otherwise be silently accepted through another
+/// provider's table. Event-type suffix inference stays provider-independent
+/// because it is the provider-neutral envelope convention.
+fn map_provider_refund_status_raw(
+    provider_code: &str,
+    raw_status: Option<&str>,
+) -> Option<&'static str> {
     let raw_status = raw_status
         .map(str::trim)
         .filter(|value| !value.is_empty())?;
-    map_provider_refund_status("wechat_pay", raw_status)
-        .or_else(|| map_provider_refund_status("stripe", raw_status))
-        .or_else(|| map_provider_refund_status("alipay", raw_status))
-        .or_else(|| map_provider_refund_status("sandbox", raw_status))
-        .or_else(|| {
-            // Event-type suffix inference: REFUND.SUCCESS / REFUND.CLOSED /
-            // REFUND.ABNORMAL carry the outcome when no status field exists.
-            match raw_status.to_ascii_uppercase().as_str() {
-                "REFUND.SUCCESS" | "REFUND_SUCCESS" => Some(REFUND_STATUS_SUCCEEDED),
-                "REFUND.CLOSED" | "REFUND.ABNORMAL" | "REFUND_FAILED" => Some(REFUND_STATUS_FAILED),
-                "REFUND.PROCESSING" => Some(REFUND_STATUS_PROCESSING),
-                _ => None,
-            }
-        })
+    map_provider_refund_status(provider_code, raw_status).or_else(|| {
+        // Event-type suffix inference: REFUND.SUCCESS / REFUND.CLOSED /
+        // REFUND.ABNORMAL carry the outcome when no status field exists.
+        match raw_status.to_ascii_uppercase().as_str() {
+            "REFUND.SUCCESS" | "REFUND_SUCCESS" => Some(REFUND_STATUS_SUCCEEDED),
+            "REFUND.CLOSED" | "REFUND.ABNORMAL" | "REFUND_FAILED" => Some(REFUND_STATUS_FAILED),
+            "REFUND.PROCESSING" => Some(REFUND_STATUS_PROCESSING),
+            _ => None,
+        }
+    })
 }
 
 /// Validated refund state transition: returns the event type and from-status
@@ -877,25 +885,111 @@ mod tests {
     }
 
     #[test]
-    fn status_mapping_prefers_status_field_and_infers_from_event_type() {
+    fn status_mapping_decodes_the_wechat_refund_vocabulary() {
         assert_eq!(
             Some(REFUND_STATUS_SUCCEEDED),
-            map_provider_refund_status_raw(Some("SUCCESS"))
-        );
-        assert_eq!(
-            Some(REFUND_STATUS_SUCCEEDED),
-            map_provider_refund_status_raw(Some("REFUND.SUCCESS"))
-        );
-        assert_eq!(
-            Some(REFUND_STATUS_FAILED),
-            map_provider_refund_status_raw(Some("REFUND.CLOSED"))
+            map_provider_refund_status_raw("wechat_pay", Some("SUCCESS"))
         );
         assert_eq!(
             Some(REFUND_STATUS_PROCESSING),
-            map_provider_refund_status_raw(Some("processing"))
+            map_provider_refund_status_raw("wechat_pay", Some("PROCESSING"))
         );
-        assert_eq!(None, map_provider_refund_status_raw(None));
-        assert_eq!(None, map_provider_refund_status_raw(Some("mystery")));
+        assert_eq!(
+            Some(REFUND_STATUS_FAILED),
+            map_provider_refund_status_raw("wechat_pay", Some("ABNORMAL"))
+        );
+    }
+
+    #[test]
+    fn status_mapping_decodes_the_stripe_refund_vocabulary() {
+        assert_eq!(
+            Some(REFUND_STATUS_SUCCEEDED),
+            map_provider_refund_status_raw("stripe", Some("succeeded"))
+        );
+        assert_eq!(
+            Some(REFUND_STATUS_PROCESSING),
+            map_provider_refund_status_raw("stripe", Some("pending"))
+        );
+        assert_eq!(
+            Some(REFUND_STATUS_FAILED),
+            map_provider_refund_status_raw("stripe", Some("failed"))
+        );
+    }
+
+    #[test]
+    fn status_mapping_decodes_the_alipay_refund_vocabulary() {
+        assert_eq!(
+            Some(REFUND_STATUS_SUCCEEDED),
+            map_provider_refund_status_raw("alipay", Some("refund_success"))
+        );
+        assert_eq!(
+            Some(REFUND_STATUS_FAILED),
+            map_provider_refund_status_raw("alipay", Some("refund_failed"))
+        );
+        assert_eq!(
+            Some(REFUND_STATUS_PROCESSING),
+            map_provider_refund_status_raw("alipay", Some("processing"))
+        );
+    }
+
+    #[test]
+    fn status_mapping_decodes_the_sandbox_and_paypal_refund_vocabularies() {
+        assert_eq!(
+            Some(REFUND_STATUS_SUCCEEDED),
+            map_provider_refund_status_raw("sandbox", Some("SUCCESS"))
+        );
+        assert_eq!(
+            Some(REFUND_STATUS_SUCCEEDED),
+            map_provider_refund_status_raw("paypal", Some("refunded"))
+        );
+        assert_eq!(
+            Some(REFUND_STATUS_PROCESSING),
+            map_provider_refund_status_raw("paypal", Some("partially_refunded"))
+        );
+    }
+
+    #[test]
+    fn status_mapping_does_not_borrow_another_providers_vocabulary() {
+        // `closed` is a WeChat refund status; Stripe has no such refund state.
+        assert_eq!(
+            None,
+            map_provider_refund_status_raw("stripe", Some("closed"))
+        );
+        assert_eq!(
+            Some(REFUND_STATUS_FAILED),
+            map_provider_refund_status_raw("wechat_pay", Some("closed"))
+        );
+        // `refund_succeeded` is Alipay-only; WeChat and Stripe must not decode it.
+        assert_eq!(
+            None,
+            map_provider_refund_status_raw("wechat_pay", Some("refund_succeeded"))
+        );
+        assert_eq!(
+            None,
+            map_provider_refund_status_raw("stripe", Some("refund_succeeded"))
+        );
+        // Unknown providers do not borrow any provider table.
+        assert_eq!(
+            None,
+            map_provider_refund_status_raw("unknown", Some("closed"))
+        );
+    }
+
+    #[test]
+    fn status_mapping_infers_from_the_event_type_suffix() {
+        assert_eq!(
+            Some(REFUND_STATUS_SUCCEEDED),
+            map_provider_refund_status_raw("wechat_pay", Some("REFUND.SUCCESS"))
+        );
+        assert_eq!(
+            Some(REFUND_STATUS_FAILED),
+            map_provider_refund_status_raw("wechat_pay", Some("REFUND.CLOSED"))
+        );
+        assert_eq!(None, map_provider_refund_status_raw("wechat_pay", None));
+        assert_eq!(
+            None,
+            map_provider_refund_status_raw("wechat_pay", Some("mystery"))
+        );
     }
 
     #[test]
