@@ -38,6 +38,8 @@ test("payment seed profiles select a complete and safe environment template", as
     "006_upgrade_bootstrap_templates.sql",
     "005_production_sandbox_template.sql",
     "008_production_recharge_checkout_wechat_pay.sql",
+    "009_production_recharge_checkout_alipay.sql",
+    "010_checkout_scene_policy.sql",
   ]);
   assert.deepEqual(manifest.profiles.production.common, manifest.profiles.standard.common);
   assert.deepEqual(manifest.profiles.development.common, [
@@ -46,6 +48,8 @@ test("payment seed profiles select a complete and safe environment template", as
     "006_upgrade_bootstrap_templates.sql",
     "003_development_templates.sql",
     "008_development_recharge_checkout_wechat_pay.sql",
+    "009_development_recharge_checkout_alipay.sql",
+    "010_checkout_scene_policy.sql",
   ]);
   assert.deepEqual(manifest.profiles.test.common, [
     "001_payment_method_catalog.sql",
@@ -53,6 +57,8 @@ test("payment seed profiles select a complete and safe environment template", as
     "006_upgrade_bootstrap_templates.sql",
     "004_test_templates.sql",
     "008_test_recharge_checkout_wechat_pay.sql",
+    "009_test_recharge_checkout_alipay.sql",
+    "010_checkout_scene_policy.sql",
   ]);
 });
 
