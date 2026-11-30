@@ -91,6 +91,9 @@ Reconciliation runs compare internal payment records against PSP settlement repo
 - **Run status lifecycle**: `pending` → `queued` → `running` → `succeeded` / `failed` / `canceled`
 - **Metrics**: `matchedCount`, `mismatchedCount`, `unmatchedCount`, `totalDifferenceAmount`
 - **Create**: `POST /backend/v3/api/payments/reconciliation_runs` creates a new reconciliation run
+- **Execute**: `POST /backend/v3/api/payments/reconciliation_runs/{runId}/execute` claims a queued (or stale `running`) run, pages its attempt set in bounded batches of 100 up to 500 attempts, queries each attempt's provider trade through the shipped payment-intent query, and stores one `commerce_payment_reconciliation_mismatch` row per divergence (`amount`, `currency`, `status`, `missing_provider`). The run ends `succeeded` only when every attempt was compared and every provider call answered; a provider failure, an unresolvable provider account, or an over-bound attempt set ends it `failed` with a bounded `failureReason`. Reconciliation is read-only against money and never mutates an attempt, intent, or refund.
+- **Detail**: `GET /backend/v3/api/payments/reconciliation_runs/{runId}` returns the run's counters, `startedAt` / `finishedAt` / `failureReason`, and its persisted mismatch rows.
+- **Audit**: every execute command records `reconciliation_run.execute` in `commerce_payment_admin_audit_log` in the same transaction as the run's terminal state.
 - **App reconcile lookup**: `POST /app/v3/api/payments/reconcile` is a lookup command that returns the latest payment record for an `orderId` or `outTradeNo` (PSP status repair is not performed inline)
 
 ## 8. User Scenarios

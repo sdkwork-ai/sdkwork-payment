@@ -263,7 +263,12 @@ async fn list_reconciliation_runs_returns_rows_from_the_production_route() {
             status TEXT NOT NULL DEFAULT 'pending',
             matched_count INTEGER NOT NULL DEFAULT 0,
             mismatched_count INTEGER NOT NULL DEFAULT 0,
+            unmatched_count INTEGER NOT NULL DEFAULT 0,
+            total_difference_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
             currency_code TEXT NOT NULL DEFAULT 'CNY',
+            started_at TIMESTAMPTZ,
+            finished_at TIMESTAMPTZ,
+            failure_reason TEXT,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             deleted_at TIMESTAMPTZ
         );

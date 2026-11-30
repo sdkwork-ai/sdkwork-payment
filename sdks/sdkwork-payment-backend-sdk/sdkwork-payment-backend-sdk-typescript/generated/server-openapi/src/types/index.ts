@@ -91,6 +91,8 @@ export type { ReconciliationRun } from './reconciliation-run';
 export type { CreateReconciliationRunCommand } from './create-reconciliation-run-command';
 export type { ReconciliationRunResponse } from './reconciliation-run-response';
 export type { ReconciliationRunListResponse } from './reconciliation-run-list-response';
+export type { ReconciliationMismatch } from './reconciliation-mismatch';
+export type { ReconciliationExecuteCommandResponse } from './reconciliation-execute-command-response';
 export type { SandboxTriggerCommand } from './sandbox-trigger-command';
 export type { SandboxTriggerResult } from './sandbox-trigger-result';
 export type { SandboxTriggerResultResponse } from './sandbox-trigger-result-response';
@@ -120,3 +122,4 @@ export type { WebhookSignatureTestCommand } from './webhook-signature-test-comma
 export type { WebhookSignatureTestResult } from './webhook-signature-test-result';
 export type { WebhookSignatureTestResultResponse } from './webhook-signature-test-result-response';
 export type { WebhookEventsReplayRequest } from './webhook-events-replay-request';
+export type { ReconciliationRunsExecuteRequest } from './reconciliation-runs-execute-request';

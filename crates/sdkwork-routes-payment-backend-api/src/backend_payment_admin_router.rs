@@ -1,6 +1,6 @@
 use crate::api_response::{
-    conflict, map_service_error, not_found, success_command_accepted, success_created_item,
-    success_item, success_list, success_no_content, unauthorized, validation,
+    conflict, map_service_error, not_found, success_command_accepted, success_command_status,
+    success_created_item, success_item, success_list, success_no_content, unauthorized, validation,
 };
 use crate::command_headers::{
     validate_write_payload, AppWriteCommandHeaders, WriteCommandHeaderError,
@@ -23,7 +23,24 @@ use std::pin::Pin;
 use std::sync::Arc;
 pub type CommerceBackendPaymentAdminFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, CommerceServiceError>> + Send + 'a>>;
+use sdkwork_payment_providers::{
+    normalize_provider_code, provider_registry_for_account, query_provider_payment_intent,
+    PaymentProviderRegistry, ProviderCredentialBundle, ProviderPaymentQueryState,
+};
 use sdkwork_payment_repository_sqlx::WEBHOOK_STORED_REPLAY_MAX_RETRIES;
+use sdkwork_payment_repository_sqlx::{
+    claim_reconciliation_run_postgres, fail_reconciliation_run_postgres,
+    finalize_reconciliation_run_postgres, list_reconciliation_mismatches_postgres,
+    load_provider_account_for_existing_payment_postgres, load_reconciliation_run_postgres,
+    provider_account_binding, ClaimedReconciliationRun, PostgresReconciliationAttemptSource,
+    ReconciliationClaimOutcome, ReconciliationMismatchRecord, ReconciliationRunRecord,
+    RECONCILIATION_RUN_STALE_AFTER_SECONDS,
+};
+use sdkwork_payment_service::{
+    execute_reconciliation, ProviderPaymentFacts, ProviderPaymentStatus, ReconciliationAttempt,
+    ReconciliationError, ReconciliationExecution, ReconciliationFuture, ReconciliationLimits,
+    ReconciliationProviderPort, ReconciliationRunStatus,
+};
 /// C15 修复：webhook 重放结果，用于 handler 区分 404/409/200。
 #[derive(Debug, Clone, Serialize)]
 pub enum WebhookReplayResult {
@@ -188,6 +205,21 @@ pub trait CommerceBackendPaymentAdminStore: Send + Sync {
         &'a self,
         payload: BackendReconciliationRunPayload,
     ) -> CommerceBackendPaymentAdminFuture<'a, serde_json::Value>;
+    /// Run detail with its persisted mismatch rows.
+    fn retrieve_reconciliation_run<'a>(
+        &'a self,
+        scope: BackendTenantScope,
+        run_id: String,
+    ) -> CommerceBackendPaymentAdminFuture<'a, serde_json::Value>;
+    /// Executes one queued (or stale `running`) run and returns its terminal
+    /// counters. Read-only against money: only the run and its mismatch store
+    /// are written.
+    fn execute_reconciliation_run<'a>(
+        &'a self,
+        scope: BackendTenantScope,
+        run_id: String,
+        actor: BackendAdminActor,
+    ) -> CommerceBackendPaymentAdminFuture<'a, BackendReconciliationExecutionOutcome>;
 }
 #[derive(Clone)]
 struct BackendPaymentAdminState {
@@ -721,6 +753,20 @@ pub struct BackendReconciliationRunPayload {
     pub request_no: String,
     pub idempotency_key: String,
 }
+
+/// Terminal result of one reconciliation execution, surfaced as the command
+/// payload's `status` plus the run's own counters.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendReconciliationExecutionOutcome {
+    pub run_id: String,
+    pub status: String,
+    pub matched_count: i64,
+    pub mismatched_count: i64,
+    pub unmatched_count: i64,
+    pub total_difference_amount: String,
+    pub failure_reason: Option<String>,
+}
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BackendPaymentMethodResponse {
@@ -739,10 +785,16 @@ struct BackendPaymentMethodResponse {
 #[derive(Clone)]
 struct PostgresBackendPaymentAdminStore {
     pool: PgPool,
+    /// Deployment-level provider credentials. Per-account database credentials
+    /// are merged on top of this bundle, exactly like the app/refund routes.
+    credentials: ProviderCredentialBundle,
 }
 impl PostgresBackendPaymentAdminStore {
     fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            credentials: ProviderCredentialBundle::from_env(),
+        }
     }
 }
 impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
@@ -2434,7 +2486,9 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             let sql = format!(
                 r#"
                 SELECT id, run_no, provider_code, provider_account_id, reconciliation_type, period_start,
-                       period_end, status, matched_count, mismatched_count, currency_code, created_at,
+                       period_end, status, matched_count, mismatched_count, unmatched_count,
+                       CAST(COALESCE(total_difference_amount, 0) AS BIGINT)::TEXT AS total_difference_amount,
+                       currency_code, started_at, finished_at, failure_reason, created_at,
                        COUNT(*) OVER() AS total_count
                 FROM commerce_payment_reconciliation_run
                 WHERE tenant_id = CAST($1 AS TEXT)
@@ -2516,7 +2570,298 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             Ok(map_reconciliation_run_pg(&row))
         })
     }
+    fn retrieve_reconciliation_run<'a>(
+        &'a self,
+        scope: BackendTenantScope,
+        run_id: String,
+    ) -> CommerceBackendPaymentAdminFuture<'a, serde_json::Value> {
+        Box::pin(async move {
+            let run = load_reconciliation_run_postgres(
+                &self.pool,
+                &scope.tenant_id,
+                scope.organization_id.as_deref(),
+                &run_id,
+            )
+            .await?
+            .ok_or_else(|| {
+                CommerceServiceError::not_found("payment reconciliation run was not found")
+            })?;
+            let mismatches = list_reconciliation_mismatches_postgres(
+                &self.pool,
+                &scope.tenant_id,
+                scope.organization_id.as_deref(),
+                &run_id,
+            )
+            .await?;
+            Ok(reconciliation_run_detail_json(&run, &mismatches))
+        })
+    }
+    fn execute_reconciliation_run<'a>(
+        &'a self,
+        scope: BackendTenantScope,
+        run_id: String,
+        actor: BackendAdminActor,
+    ) -> CommerceBackendPaymentAdminFuture<'a, BackendReconciliationExecutionOutcome> {
+        Box::pin(async move {
+            let claimed = match claim_reconciliation_run_postgres(
+                &self.pool,
+                &scope.tenant_id,
+                scope.organization_id.as_deref(),
+                &run_id,
+                RECONCILIATION_RUN_STALE_AFTER_SECONDS,
+            )
+            .await?
+            {
+                ReconciliationClaimOutcome::Claimed(claimed) => claimed,
+                ReconciliationClaimOutcome::NotFound => {
+                    return Err(CommerceServiceError::not_found(
+                        "payment reconciliation run was not found",
+                    ));
+                }
+                ReconciliationClaimOutcome::AlreadyRunning => {
+                    return Err(CommerceServiceError::conflict(
+                        "payment reconciliation run is already executing",
+                    ));
+                }
+                ReconciliationClaimOutcome::NotExecutable { status } => {
+                    return Err(CommerceServiceError::conflict(format!(
+                        "payment reconciliation run is {status} and cannot be executed"
+                    )));
+                }
+            };
+            // The attempt set is pinned to the historical provider account when
+            // the run recorded one. An account that no longer resolves fails
+            // closed: reconciling under the wrong merchant would compare the
+            // local ledger against another merchant's trades.
+            let account_id = claimed
+                .provider_account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            let account = match account_id {
+                Some(account_id) => {
+                    load_provider_account_for_existing_payment_postgres(
+                        &self.pool,
+                        &claimed.tenant_id,
+                        claimed.organization_id.as_deref(),
+                        account_id,
+                    )
+                    .await?
+                }
+                None => None,
+            };
+            if account_id.is_some() && account.is_none() {
+                let reason = format!(
+                    "payment provider account {} is no longer resolvable for this run",
+                    account_id.unwrap_or_default()
+                );
+                return self
+                    .fail_claimed_reconciliation_run(&claimed, &reason, &actor)
+                    .await;
+            }
+            let registry = provider_registry_for_account(
+                &self.credentials,
+                account.map(|record| provider_account_binding(&record)),
+            );
+            let source = PostgresReconciliationAttemptSource::new(self.pool.clone(), &claimed);
+            let probe = ProviderPaymentReconciliationProbe { registry };
+            let execution =
+                execute_reconciliation(&source, &probe, ReconciliationLimits::default()).await;
+            let status = execution.status();
+            let audit = sdkwork_payment_repository_sqlx::AdminAuditEvent {
+                tenant_id: &claimed.tenant_id,
+                organization_id: claimed.organization_id.as_deref(),
+                actor_user_id: &actor.user_id,
+                action: "reconciliation_run.execute",
+                resource_type: "reconciliation_run",
+                resource_id: &claimed.id,
+                request_no: actor.request_no.as_deref(),
+                detail: serde_json::json!({
+                    "runNo": claimed.run_no.clone(),
+                    "providerCode": claimed.provider_code.clone(),
+                    "providerAccountId": claimed.provider_account_id.clone(),
+                    "status": status.as_str(),
+                    "matchedCount": execution.matched_count,
+                    "mismatchedCount": execution.mismatched_count,
+                    "unmatchedCount": execution.unmatched_count,
+                    "totalDifferenceAmount": execution.total_difference_amount_minor.to_string(),
+                    "failureReason": execution.failure_reason(),
+                }),
+            };
+            finalize_reconciliation_run_postgres(&self.pool, &claimed, &execution, Some(&audit))
+                .await?;
+            Ok(reconciliation_execution_outcome(
+                &claimed.id,
+                status,
+                &execution,
+            ))
+        })
+    }
 }
+
+impl PostgresBackendPaymentAdminStore {
+    /// Finalizes a claimed run as failed before any provider comparison, with
+    /// the same audit record a completed execution writes.
+    async fn fail_claimed_reconciliation_run(
+        &self,
+        claimed: &ClaimedReconciliationRun,
+        reason: &str,
+        actor: &BackendAdminActor,
+    ) -> Result<BackendReconciliationExecutionOutcome, CommerceServiceError> {
+        let bounded = sdkwork_payment_service::bounded_failure_reason(reason);
+        let audit = sdkwork_payment_repository_sqlx::AdminAuditEvent {
+            tenant_id: &claimed.tenant_id,
+            organization_id: claimed.organization_id.as_deref(),
+            actor_user_id: &actor.user_id,
+            action: "reconciliation_run.execute",
+            resource_type: "reconciliation_run",
+            resource_id: &claimed.id,
+            request_no: actor.request_no.as_deref(),
+            detail: serde_json::json!({
+                "runNo": claimed.run_no.clone(),
+                "providerCode": claimed.provider_code.clone(),
+                "providerAccountId": claimed.provider_account_id.clone(),
+                "status": "failed",
+                "failureReason": &bounded,
+            }),
+        };
+        fail_reconciliation_run_postgres(&self.pool, claimed, &bounded, Some(&audit)).await?;
+        Ok(BackendReconciliationExecutionOutcome {
+            run_id: claimed.id.clone(),
+            status: "failed".to_owned(),
+            failure_reason: Some(bounded),
+            ..BackendReconciliationExecutionOutcome::default()
+        })
+    }
+}
+
+/// Provider lookup adapter for the bounded reconciliation executor.
+///
+/// It reuses the shipped payment-intent query the refund/compensation paths
+/// already drive (`query_provider_payment_intent`), so reconciliation never
+/// invents a provider HTTP surface of its own. The run's historical provider
+/// account credentials are merged into the registry before the call.
+struct ProviderPaymentReconciliationProbe {
+    registry: PaymentProviderRegistry,
+}
+
+impl ReconciliationProviderPort for ProviderPaymentReconciliationProbe {
+    fn query_payment<'a>(
+        &'a self,
+        attempt: &'a ReconciliationAttempt,
+    ) -> ReconciliationFuture<'a, Option<ProviderPaymentFacts>> {
+        Box::pin(async move {
+            let provider_code = normalize_provider_code(&attempt.provider_code);
+            // The local sandbox has no remote trade, so there is no provider
+            // fact to compare. Reporting the local row as "matched" would prove
+            // only local consistency, so the run fails honestly instead.
+            if provider_code.is_empty() || provider_code == "sandbox" {
+                return Err(ReconciliationError::new(
+                    "provider has no remote settlement state to reconcile",
+                ));
+            }
+            let query = query_provider_payment_intent(
+                &self.registry,
+                &attempt.provider_code,
+                &attempt.out_trade_no,
+                attempt.provider_transaction_id.as_deref(),
+            )
+            .await
+            .map_err(|error| ReconciliationError::new(error.message().to_string()))?;
+            let Some(query) = query else {
+                return Ok(None);
+            };
+            let status = match query.state {
+                ProviderPaymentQueryState::Pending => ProviderPaymentStatus::Pending,
+                ProviderPaymentQueryState::Succeeded => ProviderPaymentStatus::Succeeded,
+                ProviderPaymentQueryState::Failed => ProviderPaymentStatus::Failed,
+                ProviderPaymentQueryState::Canceled => ProviderPaymentStatus::Canceled,
+            };
+            Ok(Some(ProviderPaymentFacts {
+                status,
+                amount_minor: query.amount_minor,
+                currency_code: query.currency,
+            }))
+        })
+    }
+}
+
+fn reconciliation_execution_outcome(
+    run_id: &str,
+    status: ReconciliationRunStatus,
+    execution: &ReconciliationExecution,
+) -> BackendReconciliationExecutionOutcome {
+    BackendReconciliationExecutionOutcome {
+        run_id: run_id.to_owned(),
+        status: status.as_str().to_owned(),
+        matched_count: i64::try_from(execution.matched_count).unwrap_or(i64::MAX),
+        mismatched_count: i64::try_from(execution.mismatched_count).unwrap_or(i64::MAX),
+        unmatched_count: i64::try_from(execution.unmatched_count).unwrap_or(i64::MAX),
+        total_difference_amount: execution.total_difference_amount_minor.to_string(),
+        failure_reason: execution.failure_reason(),
+    }
+}
+
+fn reconciliation_run_detail_json(
+    run: &ReconciliationRunRecord,
+    mismatches: &[ReconciliationMismatchRecord],
+) -> serde_json::Value {
+    let mut value = reconciliation_run_record_json(run);
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "mismatches".to_owned(),
+            serde_json::json!(mismatches
+                .iter()
+                .map(reconciliation_mismatch_json)
+                .collect::<Vec<_>>()),
+        );
+    }
+    value
+}
+
+fn reconciliation_run_record_json(run: &ReconciliationRunRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": run.id,
+        "runNo": run.run_no,
+        "providerCode": run.provider_code,
+        // The list projection has always emitted an empty string for an
+        // absent account; keep the detail projection shape identical.
+        "providerAccountId": run.provider_account_id.clone().unwrap_or_default(),
+        "reconciliationType": run.reconciliation_type,
+        "periodStart": run.period_start,
+        "periodEnd": run.period_end,
+        "status": run.status,
+        "matchedCount": run.matched_count,
+        "mismatchedCount": run.mismatched_count,
+        "unmatchedCount": run.unmatched_count,
+        "totalDifferenceAmount": run.total_difference_amount,
+        "currencyCode": run.currency_code,
+        "startedAt": run.started_at,
+        "finishedAt": run.finished_at,
+        "failureReason": run.failure_reason,
+        "createdAt": run.created_at,
+    })
+}
+
+fn reconciliation_mismatch_json(mismatch: &ReconciliationMismatchRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": mismatch.id,
+        "runId": mismatch.run_id,
+        "paymentIntentId": mismatch.payment_intent_id,
+        "paymentAttemptId": mismatch.payment_attempt_id,
+        "providerCode": mismatch.provider_code,
+        "providerTransactionId": mismatch.provider_transaction_id,
+        "outTradeNo": mismatch.out_trade_no,
+        "mismatchKind": mismatch.mismatch_kind,
+        "localStatus": mismatch.local_status,
+        "providerStatus": mismatch.provider_status,
+        "localAmount": mismatch.local_amount,
+        "providerAmount": mismatch.provider_amount,
+        "currencyCode": mismatch.currency_code,
+        "createdAt": mismatch.created_at,
+    })
+}
+
 pub fn backend_payment_admin_router_with_postgres_pool(pool: PgPool) -> Router {
     build_backend_payment_admin_router(Arc::new(PostgresBackendPaymentAdminStore::new(pool)))
 }
@@ -2612,6 +2957,14 @@ pub fn build_backend_payment_admin_router(
         .route(
             "/backend/v3/api/payments/reconciliation_runs",
             get(list_reconciliation_runs).post(create_reconciliation_run),
+        )
+        .route(
+            "/backend/v3/api/payments/reconciliation_runs/{runId}",
+            get(retrieve_reconciliation_run),
+        )
+        .route(
+            "/backend/v3/api/payments/reconciliation_runs/{runId}/execute",
+            post(execute_reconciliation_run),
         )
         .with_state(BackendPaymentAdminState { store })
 }
@@ -4136,6 +4489,71 @@ async fn create_reconciliation_run(
         }
     }
 }
+async fn retrieve_reconciliation_run(
+    State(state): State<BackendPaymentAdminState>,
+    Path(run_id): Path<String>,
+    runtime_context: Option<Extension<IamAppContext>>,
+    request_context: Option<Extension<WebRequestContext>>,
+) -> Response {
+    let ctx = request_context.as_ref().map(|Extension(value)| value);
+    let subject = match backend_runtime_subject_from_extension(runtime_context) {
+        Ok(subject) => subject,
+        Err(message) => return unauthorized_response(ctx, message),
+    };
+    let scope = BackendTenantScope {
+        tenant_id: subject.tenant_id,
+        organization_id: subject.organization_id,
+    };
+    match state.store.retrieve_reconciliation_run(scope, run_id).await {
+        Ok(item) => success_item(ctx, item),
+        Err(error) => backend_payment_error_response(
+            ctx,
+            "payment reconciliation run detail is unavailable",
+            error,
+        ),
+    }
+}
+async fn execute_reconciliation_run(
+    State(state): State<BackendPaymentAdminState>,
+    Path(run_id): Path<String>,
+    runtime_context: Option<Extension<IamAppContext>>,
+    request_context: Option<Extension<WebRequestContext>>,
+    headers: HeaderMap,
+) -> Response {
+    let ctx = request_context.as_ref().map(|Extension(value)| value);
+    let subject = match backend_runtime_subject_from_extension(runtime_context) {
+        Ok(subject) => subject,
+        Err(message) => return unauthorized_response(ctx, message),
+    };
+    let write_headers = match validate_backend_write_payload(
+        ctx,
+        &headers,
+        "payment-reconciliation-run-execute",
+        &serde_json::json!({ "runId": run_id }),
+        "recon-exec",
+    ) {
+        Ok(headers) => headers,
+        Err(response) => return response,
+    };
+    let scope = BackendTenantScope {
+        tenant_id: subject.tenant_id,
+        organization_id: subject.organization_id,
+    };
+    let actor = BackendAdminActor {
+        user_id: subject.user_id.clone(),
+        request_no: Some(write_headers.request_no),
+    };
+    match state
+        .store
+        .execute_reconciliation_run(scope, run_id, actor)
+        .await
+    {
+        Ok(outcome) => success_command_status(ctx, Some(outcome.run_id), outcome.status),
+        Err(error) => {
+            backend_payment_error_response(ctx, "payment reconciliation run execute failed", error)
+        }
+    }
+}
 fn map_method(value: BackendPaymentMethodView) -> BackendPaymentMethodResponse {
     BackendPaymentMethodResponse {
         id: value.id,
@@ -4245,7 +4663,12 @@ fn map_reconciliation_run_pg(row: &PgRow) -> serde_json::Value {
         "status": pg_string(row, "status"),
         "matchedCount": row.try_get::<i32,_>("matched_count").map(i64::from).unwrap_or(0),
         "mismatchedCount": row.try_get::<i32,_>("mismatched_count").map(i64::from).unwrap_or(0),
+        "unmatchedCount": row.try_get::<i32,_>("unmatched_count").map(i64::from).unwrap_or(0),
+        "totalDifferenceAmount": pg_string(row, "total_difference_amount"),
         "currencyCode": pg_string(row, "currency_code"),
+        "startedAt": pg_optional_string(row, "started_at"),
+        "finishedAt": pg_optional_string(row, "finished_at"),
+        "failureReason": pg_optional_string(row, "failure_reason"),
         "createdAt": pg_string(row, "created_at"),
     })
 }

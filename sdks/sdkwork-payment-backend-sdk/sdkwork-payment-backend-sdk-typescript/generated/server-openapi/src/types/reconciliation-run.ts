@@ -1,3 +1,5 @@
+import type { ReconciliationMismatch } from './reconciliation-mismatch';
+
 export interface ReconciliationRun {
   id?: string;
   runNo?: string;
@@ -12,5 +14,9 @@ export interface ReconciliationRun {
   unmatchedCount?: number;
   totalDifferenceAmount?: string;
   currencyCode?: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  failureReason?: string | null;
+  mismatches?: ReconciliationMismatch[];
   createdAt?: string;
 }

@@ -103,6 +103,21 @@ pub fn success_command_accepted(
     success_command(context, command)
 }
 
+/// Build the canonical command success response with the resource's resulting
+/// status (`data.accepted` + `data.resourceId` + `data.status`).
+pub fn success_command_status(
+    context: Option<&WebRequestContext>,
+    resource_id: Option<String>,
+    status: impl Into<String>,
+) -> Response {
+    let command = SdkWorkCommandData {
+        accepted: true,
+        resource_id,
+        status: Some(status.into()),
+    };
+    success_command(context, command)
+}
+
 /// 构建 HTTP 202 异步命令接受响应：`{code:0, data:{accepted:true, operationId, status, pollUrl?}, traceId}`。
 ///
 /// 注：`SdkWorkCommandData` 当前只暴露 `accepted/resource_id/status`，对于完整异步语义

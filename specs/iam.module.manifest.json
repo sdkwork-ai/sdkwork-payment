@@ -330,6 +330,15 @@
         "replacementCode": null
       },
       {
+        "code": "commerce.payments.reconciliation_runs.execute",
+        "name": "Execute reconciliation runs",
+        "resource": "reconciliation_runs",
+        "action": "execute",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementCode": null
+      },
+      {
         "code": "commerce.payments.dev.sandbox_trigger",
         "name": "Trigger sandbox events",
         "resource": "dev",

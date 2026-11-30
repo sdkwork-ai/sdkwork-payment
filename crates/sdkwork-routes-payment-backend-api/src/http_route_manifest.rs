@@ -405,19 +405,22 @@ const HTTP_ROUTES: &[HttpRoute] = &[
         "payments",
         "checkoutScenePolicies.update",
     )
-    .with_required_permission("commerce.payments.checkout_scene_policy.write"),    HttpRoute::dual_token(
+    .with_required_permission("commerce.payments.checkout_scene_policy.write"),
+    HttpRoute::dual_token(
         HttpMethod::Get,
         "/backend/v3/api/payments/checkout_scene_policy/resolve",
         "payments",
         "checkoutScenePolicy.retrieve",
     )
-    .with_required_permission("commerce.payments.checkout_scene_policy.read"),    HttpRoute::dual_token(
+    .with_required_permission("commerce.payments.checkout_scene_policy.read"),
+    HttpRoute::dual_token(
         HttpMethod::Get,
         "/backend/v3/api/payments/audit_events",
         "payments",
         "auditEvents.list",
     )
-    .with_required_permission("commerce.payments.audit_events.read"),    HttpRoute::dual_token(
+    .with_required_permission("commerce.payments.audit_events.read"),
+    HttpRoute::dual_token(
         HttpMethod::Get,
         "/backend/v3/api/payments/webhook_events",
         "payments",
@@ -445,6 +448,21 @@ const HTTP_ROUTES: &[HttpRoute] = &[
         "reconciliationRuns.create",
     )
     .with_required_permission("commerce.payments.reconciliation_runs.create")
+    .with_idempotent(true),
+    HttpRoute::dual_token(
+        HttpMethod::Get,
+        "/backend/v3/api/payments/reconciliation_runs/{runId}",
+        "payments",
+        "reconciliationRuns.retrieve",
+    )
+    .with_required_permission("commerce.payments.reconciliation_runs.read"),
+    HttpRoute::dual_token(
+        HttpMethod::Post,
+        "/backend/v3/api/payments/reconciliation_runs/{runId}/execute",
+        "payments",
+        "reconciliationRuns.execute",
+    )
+    .with_required_permission("commerce.payments.reconciliation_runs.execute")
     .with_idempotent(true),
     // === Development diagnostics ===
     HttpRoute::dual_token(

@@ -4245,6 +4245,162 @@
         "x-sdkwork-idempotent": true
       }
     },
+    "/backend/v3/api/payments/reconciliation_runs/{runId}": {
+      "get": {
+        "tags": [
+          "payments"
+        ],
+        "summary": "Reconciliation run detail.",
+        "description": "Returns one reconciliation run with its counters, execution lifecycle (startedAt, finishedAt, failureReason), and the persisted provider mismatch rows. The mismatch rows are read from commerce_payment_reconciliation_mismatch and never imply a money mutation.",
+        "operationId": "reconciliationRuns.retrieve",
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconciliationRunResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": [],
+            "AccessToken": []
+          }
+        ],
+        "x-sdkwork-auth-mode": "dual-token",
+        "x-sdkwork-forbid-credential-headers": false,
+        "x-sdkwork-owner": "sdkwork-payment",
+        "x-sdkwork-api-authority": "sdkwork-payment-backend-api",
+        "x-sdkwork-domain": "commerce",
+        "x-sdkwork-resource": "reconciliationRuns",
+        "x-sdkwork-request-context": "WebRequestContext",
+        "x-sdkwork-api-surface": "backend-api",
+        "x-sdkwork-server-request-id": true,
+        "x-sdkwork-permission": "commerce.payments.reconciliation_runs.read"
+      }
+    },
+    "/backend/v3/api/payments/reconciliation_runs/{runId}/execute": {
+      "post": {
+        "tags": [
+          "payments"
+        ],
+        "summary": "Reconciliation run execute.",
+        "description": "Executes one queued (or stale running) reconciliation run synchronously with hard bounds: at most 500 attempts in pages of 100, provider status/amount/currency comparison through the shipped payment-intent query, and a durable mismatch row per divergence. The run ends succeeded only when every attempt was compared and every provider call answered; a provider failure ends it failed with a bounded failureReason. Reconciliation is read-only against money: payment attempts, intents, and refunds are never mutated. Returns 404 when the run is missing, and 409 when it is already executing or already terminal.",
+        "operationId": "reconciliationRuns.execute",
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconciliationExecuteCommandResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": [],
+            "AccessToken": []
+          }
+        ],
+        "x-sdkwork-auth-mode": "dual-token",
+        "x-sdkwork-forbid-credential-headers": false,
+        "x-sdkwork-owner": "sdkwork-payment",
+        "x-sdkwork-api-authority": "sdkwork-payment-backend-api",
+        "x-sdkwork-domain": "commerce",
+        "x-sdkwork-resource": "reconciliationRuns",
+        "x-sdkwork-request-context": "WebRequestContext",
+        "x-sdkwork-api-surface": "backend-api",
+        "x-sdkwork-server-request-id": true,
+        "x-sdkwork-permission": "commerce.payments.reconciliation_runs.execute",
+        "x-sdkwork-idempotent": true
+      }
+    },
     "/backend/v3/api/payments/dev/sandbox_trigger": {
       "post": {
         "tags": [
@@ -8616,6 +8772,26 @@
           "currencyCode": {
             "type": "string"
           },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "finishedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "failureReason": {
+            "type": "string",
+            "nullable": true
+          },
+          "mismatches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReconciliationMismatch"
+            }
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -8725,6 +8901,105 @@
                     "$ref": "#/components/schemas/PageInfo"
                   }
                 }
+              }
+            }
+          }
+        ]
+      },
+      "ReconciliationMismatch": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "paymentIntentId": {
+            "type": "string",
+            "nullable": true
+          },
+          "paymentAttemptId": {
+            "type": "string",
+            "nullable": true
+          },
+          "providerCode": {
+            "type": "string"
+          },
+          "providerTransactionId": {
+            "type": "string",
+            "nullable": true
+          },
+          "outTradeNo": {
+            "type": "string",
+            "nullable": true
+          },
+          "mismatchKind": {
+            "type": "string",
+            "enum": [
+              "amount",
+              "currency",
+              "status",
+              "missing_local",
+              "missing_provider"
+            ]
+          },
+          "localStatus": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "created",
+              "pending",
+              "processing",
+              "succeeded",
+              "failed",
+              "canceled",
+              "closed"
+            ]
+          },
+          "providerStatus": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "pending",
+              "succeeded",
+              "failed",
+              "canceled",
+              "missing"
+            ]
+          },
+          "localAmount": {
+            "type": "string",
+            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+          },
+          "providerAmount": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+          },
+          "currencyCode": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ReconciliationExecuteCommandResponse": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SdkWorkApiResponse"
+          },
+          {
+            "type": "object",
+            "required": [
+              "data"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/SdkWorkCommandData"
               }
             }
           }
