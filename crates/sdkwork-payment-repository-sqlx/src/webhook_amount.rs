@@ -17,7 +17,13 @@
 //! their payment notification amount objects. Their adapters enforce CNY when
 //! creating the charge, so extraction derives the protocol currency `CNY`; the
 //! settlement check still requires it to equal the stored attempt currency.
+//!
+//! Protocols that report major-unit decimal strings (Alipay `total_amount`,
+//! PayPal `amount.value`) are converted to minor units through the same
+//! [`sdkwork_payment_providers::major_decimal_to_minor`] boundary the adapter
+//! query path uses, so a provider amount is rescaled exactly once.
 
+use sdkwork_payment_providers::major_decimal_to_minor;
 use serde_json::Value;
 
 /// Amount facts extracted from a provider notification payload.
@@ -112,36 +118,6 @@ pub(crate) fn parse_notified_refund_minor(value: &str) -> Option<i64> {
     } else {
         None
     }
-}
-
-/// Converts a major-unit decimal string (`"88.88"`) into minor units.
-/// Accepts at most two fraction digits; anything else (signs, exponent form,
-/// three-digit fractions) is unrecognized and yields `None` instead of a
-/// silently wrong amount.
-fn major_decimal_to_minor(value: &str) -> Option<i64> {
-    let value = value.trim();
-    let (whole, fraction) = match value.split_once('.') {
-        Some((whole, fraction)) => (whole, fraction),
-        None => (value, ""),
-    };
-    let well_formed = !whole.is_empty()
-        && whole.chars().all(|c| c.is_ascii_digit())
-        && fraction.chars().all(|c| c.is_ascii_digit())
-        && fraction.len() <= 2;
-    if !well_formed {
-        return None;
-    }
-    let whole: i64 = whole.parse().ok()?;
-    let fraction_minor: i64 = if fraction.is_empty() {
-        0
-    } else {
-        let mut padded = fraction.to_string();
-        while padded.len() < 2 {
-            padded.push('0');
-        }
-        padded.parse().ok()?
-    };
-    whole.checked_mul(100)?.checked_add(fraction_minor)
 }
 
 fn json_string(value: &Value, keys: &[&str]) -> Option<String> {

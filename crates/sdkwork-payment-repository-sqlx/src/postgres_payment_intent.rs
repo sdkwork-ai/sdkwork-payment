@@ -20,8 +20,7 @@ use crate::payment_event::{
 };
 use crate::shared::{
     ensure_payment_attempt_idempotency_replay_matches,
-    ensure_payment_intent_idempotency_replay_matches, normalize_stored_money_amount,
-    organization_scope_bind,
+    ensure_payment_intent_idempotency_replay_matches, organization_scope_bind, stored_money_minor,
 };
 
 #[derive(Debug, Clone)]
@@ -89,10 +88,11 @@ impl PostgresCommercePaymentIntentStore {
                 "order is not pending payment",
             ));
         }
-        // Adapters forward minor units verbatim and the column is
-        // NUMERIC(18,2), so a zero- or three-decimal currency would charge the
-        // wrong magnitude (JPY 1000 → ¥1000 instead of ¥10). The order-checkout
-        // path already guards this; the intent path must not be the hole.
+        // Adapters forward minor units verbatim and the settlement path is
+        // two-decimal only, so a zero- or three-decimal currency would charge
+        // the wrong magnitude (JPY 1000 → ¥1000 instead of ¥10). The
+        // order-checkout path already guards this; the intent path must not be
+        // the hole.
         require_positive_minor(&order_ref.total_amount, "order total amount")?;
         ensure_currency_supported(order_currency_code(&order_ref))?;
         let method = load_payment_method_for_intent(&mut tx, &command).await?;
@@ -108,7 +108,7 @@ impl PostgresCommercePaymentIntentStore {
                  payment_method, provider_code, amount, currency_code, status, request_no,
                  idempotency_key, created_at, updated_at)
             VALUES
-                ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11, $12, $13, $14::timestamptz, $15::timestamptz)
+                ($1, $2, $3, $4, $5, $6, $7, $8, $9::bigint, $10, $11, $12, $13, $14::timestamptz, $15::timestamptz)
             ON CONFLICT (id) DO NOTHING
            "#,
         )
@@ -512,7 +512,7 @@ impl PostgresCommercePaymentIntentStore {
                  payment_method, provider_code, channel_id, out_trade_no, amount, currency_code, status,
                  callback_payload, request_no, idempotency_key, expires_at, created_at, paid_at, updated_at)
             VALUES
-                ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::numeric, $12, $13, $14::jsonb, $15, $16, $17::timestamptz, $18::timestamptz, NULL, $19::timestamptz)
+                ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::bigint, $12, $13, $14::jsonb, $15, $16, $17::timestamptz, $18::timestamptz, NULL, $19::timestamptz)
             ON CONFLICT (id) DO NOTHING
            "#,
         )
@@ -797,7 +797,7 @@ async fn load_reusable_payment_attempt(
 fn map_payment_intent_row(
     row: sqlx::postgres::PgRow,
 ) -> Result<PaymentIntentView, CommerceServiceError> {
-    let amount = normalize_stored_money_amount(&string_cell(&row, "amount"))?;
+    let amount = stored_money_minor(&string_cell(&row, "amount"))?;
     Ok(PaymentIntentView {
         payment_intent_id: string_cell(&row, "id"),
         order_id: string_cell(&row, "order_id"),
@@ -818,7 +818,7 @@ fn map_payment_attempt_row(
     if !channel_id.trim().is_empty() {
         payment_params.insert("channelId".to_owned(), channel_id);
     }
-    let amount = normalize_stored_money_amount(&string_cell(&row, "amount"))?;
+    let amount = stored_money_minor(&string_cell(&row, "amount"))?;
     Ok(CreateOwnerPaymentAttemptOutcome {
         attempt_id: string_cell(&row, "id"),
         payment_intent_id: string_cell(&row, "payment_intent_id"),

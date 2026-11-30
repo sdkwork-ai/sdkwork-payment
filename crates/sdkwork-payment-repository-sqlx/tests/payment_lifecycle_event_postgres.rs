@@ -58,7 +58,7 @@ async fn test_pool(label: &str) -> Option<PgPool> {
         "CREATE TABLE commerce_order_amount_breakdown (\
          tenant_id TEXT NOT NULL, order_id TEXT NOT NULL, \
          allocation_type TEXT NOT NULL DEFAULT 'order_total', \
-         payable_amount NUMERIC(18,2) NOT NULL DEFAULT 0)"
+         payable_amount NUMERIC(20,0) NOT NULL DEFAULT 0)"
             .to_owned(),
     ))
     .execute(&pool)
@@ -95,7 +95,7 @@ async fn seed_attempt(pool: &PgPool, label: &str) {
          (id, tenant_id, owner_user_id, order_id, payment_intent_no, payment_method, provider_code, \
           amount, currency_code, idempotency_key) \
          VALUES ($1, 'tenant-1', 'user-1', 'order-1', $1, 'card', 'stripe', \
-                 CAST('8888' AS NUMERIC), 'USD', $1)",
+                 CAST('8888' AS BIGINT), 'USD', $1)",
     )
     .bind(format!("intent-{label}"))
     .execute(pool)
@@ -106,7 +106,7 @@ async fn seed_attempt(pool: &PgPool, label: &str) {
          (id, tenant_id, owner_user_id, payment_intent_id, order_id, payment_method, provider_code, \
           out_trade_no, amount, currency_code, idempotency_key) \
          VALUES ($1, 'tenant-1', 'user-1', $2, 'order-1', 'card', 'stripe', $3, \
-                 CAST('8888' AS NUMERIC), 'USD', $1)",
+                 CAST('8888' AS BIGINT), 'USD', $1)",
     )
     .bind(format!("attempt-{label}"))
     .bind(format!("intent-{label}"))

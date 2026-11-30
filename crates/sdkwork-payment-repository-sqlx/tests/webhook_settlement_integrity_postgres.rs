@@ -87,7 +87,7 @@ async fn seed_attempt(pool: &PgPool, label: &str, currency: &str) {
          (id, tenant_id, owner_user_id, order_id, payment_intent_no, payment_method, provider_code, \
           amount, currency_code, idempotency_key) \
          VALUES ($1, 'tenant-1', 'user-1', $3, $1, 'card', 'stripe', \
-                 CAST('8888' AS NUMERIC), $2, $1)",
+                 CAST('8888' AS BIGINT), $2, $1)",
     )
     .bind(format!("intent-{label}"))
     .bind(currency)
@@ -100,7 +100,7 @@ async fn seed_attempt(pool: &PgPool, label: &str, currency: &str) {
          (id, tenant_id, owner_user_id, payment_intent_id, order_id, payment_method, provider_code, \
           out_trade_no, amount, currency_code, idempotency_key) \
          VALUES ($1, 'tenant-1', 'user-1', $2, $5, 'card', 'stripe', $4, \
-                 CAST('8888' AS NUMERIC), $3, $1)",
+                 CAST('8888' AS BIGINT), $3, $1)",
     )
     .bind(format!("attempt-{label}"))
     .bind(format!("intent-{label}"))

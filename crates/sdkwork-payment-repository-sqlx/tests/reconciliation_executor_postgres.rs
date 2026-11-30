@@ -147,7 +147,7 @@ async fn seed_attempt(
           payment_method, provider_code, out_trade_no, amount, currency_code, status, \
           provider_transaction_id, callback_payload, idempotency_key, created_at, updated_at) \
          VALUES (CAST($1 AS TEXT), 'tenant-1', '0', 'user-1', 'intent-1', 'order-1', \
-                 'stripe_card', 'stripe', CAST($2 AS TEXT), CAST($3 AS NUMERIC), 'USD', $4, \
+                 'stripe_card', 'stripe', CAST($2 AS TEXT), CAST($3 AS BIGINT), 'USD', $4, \
                  $5, CAST('{\"providerAccountId\":\"acc-1\"}' AS JSONB), \
                  CAST($1 AS TEXT), CAST('2026-01-01T12:00:00Z' AS TIMESTAMPTZ), NOW())",
     )

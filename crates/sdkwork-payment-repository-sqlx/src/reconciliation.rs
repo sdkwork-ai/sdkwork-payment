@@ -96,10 +96,10 @@ pub struct ReconciliationMismatchRecord {
     pub mismatch_kind: String,
     pub local_status: Option<String>,
     pub provider_status: Option<String>,
-    /// Smallest-unit amount as a decimal string.
+    /// Local attempt amount in integer minor units.
     pub local_amount: String,
-    /// Smallest-unit amount as a decimal string; absent when the provider did
-    /// not report one (a missing trade).
+    /// Provider amount in integer minor units; absent when the provider did not
+    /// report one (a missing trade).
     pub provider_amount: Option<String>,
     pub currency_code: String,
     pub created_at: String,
@@ -462,7 +462,7 @@ pub async fn finalize_reconciliation_run_postgres(
             matched_count = CAST($3 AS INTEGER),
             mismatched_count = CAST($4 AS INTEGER),
             unmatched_count = CAST($5 AS INTEGER),
-            total_difference_amount = CAST($6 AS NUMERIC),
+            total_difference_amount = CAST($6 AS BIGINT),
             failure_reason = $7,
             finished_at = NOW(),
             updated_at = NOW(),
@@ -563,7 +563,7 @@ async fn insert_reconciliation_mismatch(
              provider_status, local_amount, provider_amount, currency_code, created_at)
         VALUES
             (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6,
-             $7, $8, $9, $10, $11, $12, CAST($13 AS NUMERIC), CAST($14 AS NUMERIC), $15, NOW())
+             $7, $8, $9, $10, $11, $12, CAST($13 AS BIGINT), CAST($14 AS BIGINT), $15, NOW())
         ON CONFLICT DO NOTHING
         "#,
     )

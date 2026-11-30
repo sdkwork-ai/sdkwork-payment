@@ -17,10 +17,10 @@ use crate::payment_event::{
 };
 use crate::shared::{
     current_timestamp_string, ensure_confirmation_intent_update,
-    ensure_owner_payment_idempotency_replay_matches, normalize_stored_money_amount,
-    organization_scope_bind, owner_payment_callback_payload, owner_payment_reuse_matches,
+    ensure_owner_payment_idempotency_replay_matches, organization_scope_bind,
+    owner_payment_callback_payload, owner_payment_reuse_matches,
     payment_attempt_is_terminal_success, provider_out_trade_no, required_persisted_paid_at,
-    resolve_confirmation_attempt_replayed, stable_storage_id,
+    resolve_confirmation_attempt_replayed, stable_storage_id, stored_money_minor,
 };
 
 const LOAD_OWNER_ORDER_FOR_CONFIRMATION: &str = r#"
@@ -407,12 +407,12 @@ impl PostgresCommerceOwnerOrderPaymentStore {
             .filter(|value| !value.is_empty())
             .map(str::to_ascii_uppercase)
             .unwrap_or_else(|| "CNY".to_owned());
-        let total_amount = normalize_stored_money_amount(&string_cell(&order_row, "total_amount"))?;
+        let total_amount = stored_money_minor(&string_cell(&order_row, "total_amount"))?;
         let total_amount =
             CommerceMoney::new(&total_amount).map_err(CommerceServiceError::storage)?;
         // A zero/negative payable amount cannot produce a PSP charge and would
-        // corrupt refund reservation math; currency storage is NUMERIC(18,2),
-        // so non-two-decimal currencies fail closed here as well.
+        // corrupt refund reservation math; the settlement path is two-decimal
+        // only, so non-two-decimal currencies fail closed here as well.
         require_positive_minor(&total_amount, "order total amount")?;
         ensure_currency_supported(&currency_code)?;
         if !order_status_is_payable(&order_status)
@@ -490,7 +490,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                  payment_method, provider_code, amount, currency_code, status, request_no,
                  idempotency_key, created_at, updated_at)
             VALUES
-                ($1, CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9::numeric, $10, $11, $12, $13, $14::timestamptz, $15::timestamptz)
+                ($1, CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9::bigint, $10, $11, $12, $13, $14::timestamptz, $15::timestamptz)
             ON CONFLICT (id) DO NOTHING
             "#,
         )
@@ -565,7 +565,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                  payment_method, provider_code, channel_id, out_trade_no, amount, currency_code, status,
                  callback_payload, request_no, idempotency_key, expires_at, created_at, paid_at, updated_at)
             VALUES
-                ($1, CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9, $10, $11::numeric, $12, $13, $14::jsonb, $15, $16, $17::timestamptz, $18::timestamptz, NULL, $19::timestamptz)
+                ($1, CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9, $10, $11::bigint, $12, $13, $14::jsonb, $15, $16, $17::timestamptz, $18::timestamptz, NULL, $19::timestamptz)
             ON CONFLICT (id) DO NOTHING
             "#,
         )
@@ -977,7 +977,7 @@ async fn load_owner_payment_outcome_by_idempotency_in_tx(
         return Ok(None);
     };
 
-    let amount = normalize_stored_money_amount(&string_cell(&row, "amount"))?;
+    let amount = stored_money_minor(&string_cell(&row, "amount"))?;
     let amount = CommerceMoney::new(&amount).map_err(CommerceServiceError::storage)?;
     let out_trade_no = string_cell(&row, "out_trade_no");
     let mut payment_params = owner_order_payment_params(
@@ -1054,7 +1054,7 @@ async fn load_reusable_owner_payment_in_tx(
         return Ok(None);
     };
 
-    let amount = normalize_stored_money_amount(&string_cell(&row, "amount"))?;
+    let amount = stored_money_minor(&string_cell(&row, "amount"))?;
     let amount = CommerceMoney::new(&amount).map_err(CommerceServiceError::storage)?;
     let out_trade_no = string_cell(&row, "out_trade_no");
     let mut payment_params = owner_order_payment_params(

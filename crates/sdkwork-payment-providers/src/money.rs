@@ -12,6 +12,47 @@ pub fn money_to_minor(amount: &CommerceMoney) -> Result<i64, CommerceServiceErro
         .map_err(|_| CommerceServiceError::validation("money amount overflow"))
 }
 
+/// Converts a provider major-unit decimal string (`"88.88"`) into integer minor
+/// units (`8888`) with exact string arithmetic.
+///
+/// Several PSP wire protocols do not speak minor-unit integers: Alipay reports
+/// `total_amount` / `refund_amount`, and PayPal reports `amount.value`, as
+/// major-unit decimal strings. This is the one place those inbound facts are
+/// rescaled, and both the adapter query path and the webhook amount extraction
+/// call it, so a provider amount is converted exactly once — never twice, which
+/// would overstate the money by 100x.
+///
+/// The conversion is fixed at the two-decimal scale the settlement path
+/// supports. Anything that is not a plain non-negative decimal with at most two
+/// fraction digits (signs, exponent form, thousands separators, three fraction
+/// digits) is unrecognized and yields `None` instead of a silently wrong amount.
+#[must_use]
+pub fn major_decimal_to_minor(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (value, ""),
+    };
+    let well_formed = !whole.is_empty()
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        && fraction.len() <= 2;
+    if !well_formed {
+        return None;
+    }
+    let whole: i64 = whole.parse().ok()?;
+    let fraction_minor: i64 = if fraction.is_empty() {
+        0
+    } else {
+        let mut padded = fraction.to_string();
+        while padded.len() < 2 {
+            padded.push('0');
+        }
+        padded.parse().ok()?
+    };
+    whole.checked_mul(100)?.checked_add(fraction_minor)
+}
+
 /// Validates a positive smallest-unit amount (a payable amount of zero cannot
 /// produce a PSP charge and would corrupt reservation math downstream).
 pub fn require_positive_minor(
@@ -95,11 +136,12 @@ pub fn normalized_payment_currency(code: &str) -> Result<String, CommerceService
 
 /// Rejects currencies whose exponent is not 2.
 ///
-/// Payment storage is `NUMERIC(18,2)` and the settlement path parses two-decimal
-/// amounts, so a zero- or three-decimal currency would silently misplace the
+/// The payment settlement path treats a minor unit as one hundredth of the
+/// major unit, so a zero- or three-decimal currency would silently misplace the
 /// decimal point (JPY 10.00 charged as ¥1000). The check is derived from
-/// [`currency_exponent`] so lifting it later only requires migrating storage,
-/// not hunting a second currency list.
+/// [`currency_exponent`] so lifting the restriction later only requires
+/// teaching the settlement path the currency's exponent, not hunting a second
+/// currency list.
 ///
 /// # Errors
 /// Validation error naming the unsupported currency.
@@ -131,6 +173,22 @@ mod tests {
         // Decimal-form amounts are constructible but not minor-unit strings.
         let decimal = CommerceMoney::new("1.5").expect("decimal amount");
         assert!(require_positive_minor(&decimal, "amount").is_err());
+    }
+
+    #[test]
+    fn provider_major_decimals_convert_to_minor_exactly_once() {
+        assert_eq!(major_decimal_to_minor("88.88"), Some(8888));
+        assert_eq!(major_decimal_to_minor("100"), Some(10_000));
+        assert_eq!(major_decimal_to_minor("0.01"), Some(1));
+        assert_eq!(major_decimal_to_minor("12.3"), Some(1230));
+        assert_eq!(major_decimal_to_minor("0.00"), Some(0));
+        // Malformed spellings are unrecognized, never silently rescaled.
+        assert_eq!(major_decimal_to_minor("88.888"), None);
+        assert_eq!(major_decimal_to_minor("-1.00"), None);
+        assert_eq!(major_decimal_to_minor("1,000.00"), None);
+        assert_eq!(major_decimal_to_minor("1e3"), None);
+        assert_eq!(major_decimal_to_minor(""), None);
+        assert_eq!(major_decimal_to_minor("abc"), None);
     }
 
     #[test]

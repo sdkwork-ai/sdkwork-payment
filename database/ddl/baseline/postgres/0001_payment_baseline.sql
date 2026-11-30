@@ -17,7 +17,8 @@
 -- DATABASE_SPEC.md §3, SECURITY_SPEC.md tenant isolation rules.
 --
 -- Conventions:
---   * All money columns use NUMERIC(18,2) NOT NULL DEFAULT 0 (no FLOAT/REAL).
+--   * All money columns use BIGINT integer minor units (fen/cents) NOT NULL DEFAULT 0
+--     guarded by a non-negative CHECK (no FLOAT/REAL/NUMERIC major-unit decimals).
 --   * All timestamp columns use TIMESTAMPTZ NOT NULL DEFAULT NOW().
 --   * All status columns use CHECK constraints with canonical enum values.
 --   * All write paths use (tenant_id, organization_id, owner_user_id, ...) composite indexes.
@@ -93,7 +94,7 @@ CREATE TABLE IF NOT EXISTS commerce_payment_intent (
     payment_intent_no TEXT NOT NULL,
     payment_method    TEXT NOT NULL,
     provider_code     TEXT NOT NULL,
-    amount            NUMERIC(18,2) NOT NULL DEFAULT 0,
+    amount            BIGINT NOT NULL DEFAULT 0,
     currency_code     TEXT NOT NULL DEFAULT 'CNY',
     status            TEXT NOT NULL DEFAULT 'pending'
                       CHECK (status IN ('created', 'pending', 'processing', 'succeeded', 'failed', 'canceled', 'closed')),
@@ -102,7 +103,8 @@ CREATE TABLE IF NOT EXISTS commerce_payment_intent (
     version           BIGINT NOT NULL DEFAULT 0,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at        TIMESTAMPTZ NULL
+    deleted_at        TIMESTAMPTZ NULL,
+    CONSTRAINT ck_commerce_payment_intent_amount_non_negative CHECK (amount >= 0)
 );
 
 -- Self-heal: back-fill columns when the table was pre-created by another module.
@@ -152,7 +154,7 @@ CREATE TABLE IF NOT EXISTS commerce_payment_attempt (
     provider_code          TEXT NOT NULL,
     channel_id             TEXT,
     out_trade_no           TEXT,
-    amount                 NUMERIC(18,2) NOT NULL DEFAULT 0,
+    amount                 BIGINT NOT NULL DEFAULT 0,
     currency_code          TEXT NOT NULL DEFAULT 'CNY',
     status                 TEXT NOT NULL DEFAULT 'pending'
                            CHECK (status IN ('created', 'pending', 'processing', 'succeeded', 'failed', 'canceled', 'closed')),
@@ -165,7 +167,8 @@ CREATE TABLE IF NOT EXISTS commerce_payment_attempt (
     expires_at             TIMESTAMPTZ NULL,
     created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at             TIMESTAMPTZ NULL
+    deleted_at             TIMESTAMPTZ NULL,
+    CONSTRAINT ck_commerce_payment_attempt_amount_non_negative CHECK (amount >= 0)
 );
 
 -- Self-heal: back-fill columns when the table was pre-created by another module.
@@ -230,7 +233,7 @@ CREATE TABLE IF NOT EXISTS commerce_refund (
     order_id            TEXT NOT NULL,
     payment_attempt_id  TEXT NOT NULL,
     refund_no           TEXT NOT NULL,
-    amount              NUMERIC(18,2) NOT NULL DEFAULT 0,
+    amount              BIGINT NOT NULL DEFAULT 0,
     currency_code       TEXT NOT NULL DEFAULT 'CNY',
     status              TEXT NOT NULL DEFAULT 'submitted'
                         CHECK (status IN ('submitted', 'processing', 'succeeded', 'failed', 'canceled')),
@@ -243,7 +246,8 @@ CREATE TABLE IF NOT EXISTS commerce_refund (
     version             BIGINT NOT NULL DEFAULT 0,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at          TIMESTAMPTZ NULL
+    deleted_at          TIMESTAMPTZ NULL,
+    CONSTRAINT ck_commerce_refund_amount_non_negative CHECK (amount >= 0)
 );
 
 -- Self-heal: back-fill columns when the table was pre-created by another module.
@@ -575,8 +579,8 @@ CREATE TABLE IF NOT EXISTS commerce_payment_route_rule (
     country_code    TEXT,
     currency_code   TEXT,
     client_platform TEXT,
-    amount_min      NUMERIC(18,2),
-    amount_max      NUMERIC(18,2),
+    amount_min      BIGINT NULL,
+    amount_max      BIGINT NULL,
     user_segment    TEXT,
     risk_level      TEXT,
     channel_id      TEXT NOT NULL,
@@ -587,7 +591,11 @@ CREATE TABLE IF NOT EXISTS commerce_payment_route_rule (
     version         BIGINT NOT NULL DEFAULT 0,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at      TIMESTAMPTZ NULL
+    deleted_at      TIMESTAMPTZ NULL,
+    CONSTRAINT ck_commerce_payment_route_rule_amount_min_non_negative
+        CHECK (amount_min IS NULL OR amount_min >= 0),
+    CONSTRAINT ck_commerce_payment_route_rule_amount_max_non_negative
+        CHECK (amount_max IS NULL OR amount_max >= 0)
 );
 
 -- Self-heal: back-fill columns when the table was pre-created by another module.
@@ -690,20 +698,22 @@ CREATE TABLE IF NOT EXISTS commerce_payment_reconciliation_run (
     matched_count           INTEGER NOT NULL DEFAULT 0,
     mismatched_count        INTEGER NOT NULL DEFAULT 0,
     unmatched_count         INTEGER NOT NULL DEFAULT 0,
-    total_difference_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+    total_difference_amount BIGINT NOT NULL DEFAULT 0,
     currency_code           TEXT NOT NULL DEFAULT 'CNY',
     request_no              TEXT,
     idempotency_key         TEXT NOT NULL,
     version                 BIGINT NOT NULL DEFAULT 0,
     created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at              TIMESTAMPTZ NULL
+    deleted_at              TIMESTAMPTZ NULL,
+    CONSTRAINT ck_commerce_payment_reconciliation_run_difference_non_negative
+        CHECK (total_difference_amount >= 0)
 );
 
 -- Self-heal: back-fill columns when the table was pre-created by another module.
 ALTER TABLE commerce_payment_reconciliation_run ADD COLUMN IF NOT EXISTS reconciliation_type TEXT NOT NULL DEFAULT 'daily';
 ALTER TABLE commerce_payment_reconciliation_run ADD COLUMN IF NOT EXISTS unmatched_count INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE commerce_payment_reconciliation_run ADD COLUMN IF NOT EXISTS total_difference_amount NUMERIC(18,2) NOT NULL DEFAULT 0;
+ALTER TABLE commerce_payment_reconciliation_run ADD COLUMN IF NOT EXISTS total_difference_amount BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE commerce_payment_reconciliation_run ADD COLUMN IF NOT EXISTS currency_code TEXT NOT NULL DEFAULT 'CNY';
 ALTER TABLE commerce_payment_reconciliation_run ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE commerce_payment_reconciliation_run ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ NULL;
@@ -1414,7 +1424,7 @@ CREATE TABLE IF NOT EXISTS commerce_payment_event (
     provider_code           TEXT NULL,
     provider_transaction_id TEXT NULL,
     out_trade_no            TEXT NULL,
-    amount                  NUMERIC(18,2) NOT NULL,
+    amount                  BIGINT NOT NULL,
     currency_code           TEXT NOT NULL,
     source                  TEXT NOT NULL
                             CHECK (source IN (
@@ -1427,7 +1437,8 @@ CREATE TABLE IF NOT EXISTS commerce_payment_event (
     actor_id                TEXT NULL,
     payload_json            JSONB NOT NULL DEFAULT '{}'::jsonb
                             CHECK (octet_length(payload_json::text) <= 16384),
-    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ck_commerce_payment_event_amount_non_negative CHECK (amount >= 0)
 );
 
 CREATE INDEX IF NOT EXISTS idx_commerce_payment_event_intent
@@ -1469,10 +1480,14 @@ CREATE TABLE IF NOT EXISTS commerce_payment_reconciliation_mismatch (
                             CHECK (local_status IS NULL OR local_status IN ('created', 'pending', 'processing', 'succeeded', 'failed', 'canceled', 'closed')),
     provider_status         TEXT NULL
                             CHECK (provider_status IS NULL OR provider_status IN ('pending', 'succeeded', 'failed', 'canceled', 'missing')),
-    local_amount            NUMERIC(18,2) NOT NULL DEFAULT 0,
-    provider_amount         NUMERIC(18,2) NULL,
+    local_amount            BIGINT NOT NULL DEFAULT 0,
+    provider_amount         BIGINT NULL,
     currency_code           TEXT NOT NULL DEFAULT 'CNY',
-    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ck_commerce_payment_reconciliation_mismatch_local_amount_non_negative
+        CHECK (local_amount >= 0),
+    CONSTRAINT ck_commerce_payment_reconciliation_mismatch_provider_amount_non_negative
+        CHECK (provider_amount IS NULL OR provider_amount >= 0)
 );
 
 CREATE INDEX IF NOT EXISTS idx_commerce_payment_reconciliation_mismatch_run
@@ -1484,3 +1499,78 @@ CREATE INDEX IF NOT EXISTS idx_commerce_payment_reconciliation_mismatch_intent
 CREATE UNIQUE INDEX IF NOT EXISTS ux_commerce_payment_reconciliation_mismatch_attempt_kind
     ON commerce_payment_reconciliation_mismatch (tenant_id, run_id, payment_attempt_id, mismatch_kind)
     WHERE payment_attempt_id IS NOT NULL;
+
+-- =============================================================================
+-- Money columns are integer minor units (folded migration 0016)
+-- =============================================================================
+-- The CREATE TABLE definitions above already declare every money column as
+-- BIGINT minor units with a non-negative CHECK. The statements below are the
+-- verbatim folded migration: on a fresh install they are idempotent no-ops (the
+-- column is already BIGINT and the named CHECK is dropped and re-added), and on
+-- a database created before the fold they perform the same conversion the
+-- ordered migration performs.
+ALTER TABLE commerce_payment_intent
+    ALTER COLUMN amount TYPE BIGINT USING ROUND(amount)::BIGINT;
+ALTER TABLE commerce_payment_intent
+    DROP CONSTRAINT IF EXISTS ck_commerce_payment_intent_amount_non_negative;
+ALTER TABLE commerce_payment_intent
+    ADD CONSTRAINT ck_commerce_payment_intent_amount_non_negative CHECK (amount >= 0);
+
+ALTER TABLE commerce_payment_attempt
+    ALTER COLUMN amount TYPE BIGINT USING ROUND(amount)::BIGINT;
+ALTER TABLE commerce_payment_attempt
+    DROP CONSTRAINT IF EXISTS ck_commerce_payment_attempt_amount_non_negative;
+ALTER TABLE commerce_payment_attempt
+    ADD CONSTRAINT ck_commerce_payment_attempt_amount_non_negative CHECK (amount >= 0);
+
+ALTER TABLE commerce_refund
+    ALTER COLUMN amount TYPE BIGINT USING ROUND(amount)::BIGINT;
+ALTER TABLE commerce_refund
+    DROP CONSTRAINT IF EXISTS ck_commerce_refund_amount_non_negative;
+ALTER TABLE commerce_refund
+    ADD CONSTRAINT ck_commerce_refund_amount_non_negative CHECK (amount >= 0);
+
+ALTER TABLE commerce_payment_route_rule
+    ALTER COLUMN amount_min TYPE BIGINT USING ROUND(amount_min)::BIGINT;
+ALTER TABLE commerce_payment_route_rule
+    ALTER COLUMN amount_max TYPE BIGINT USING ROUND(amount_max)::BIGINT;
+ALTER TABLE commerce_payment_route_rule
+    DROP CONSTRAINT IF EXISTS ck_commerce_payment_route_rule_amount_min_non_negative;
+ALTER TABLE commerce_payment_route_rule
+    ADD CONSTRAINT ck_commerce_payment_route_rule_amount_min_non_negative
+        CHECK (amount_min IS NULL OR amount_min >= 0);
+ALTER TABLE commerce_payment_route_rule
+    DROP CONSTRAINT IF EXISTS ck_commerce_payment_route_rule_amount_max_non_negative;
+ALTER TABLE commerce_payment_route_rule
+    ADD CONSTRAINT ck_commerce_payment_route_rule_amount_max_non_negative
+        CHECK (amount_max IS NULL OR amount_max >= 0);
+
+ALTER TABLE commerce_payment_reconciliation_run
+    ALTER COLUMN total_difference_amount TYPE BIGINT USING ROUND(total_difference_amount)::BIGINT;
+ALTER TABLE commerce_payment_reconciliation_run
+    DROP CONSTRAINT IF EXISTS ck_commerce_payment_reconciliation_run_difference_non_negative;
+ALTER TABLE commerce_payment_reconciliation_run
+    ADD CONSTRAINT ck_commerce_payment_reconciliation_run_difference_non_negative
+        CHECK (total_difference_amount >= 0);
+
+ALTER TABLE commerce_payment_event
+    ALTER COLUMN amount TYPE BIGINT USING ROUND(amount)::BIGINT;
+ALTER TABLE commerce_payment_event
+    DROP CONSTRAINT IF EXISTS ck_commerce_payment_event_amount_non_negative;
+ALTER TABLE commerce_payment_event
+    ADD CONSTRAINT ck_commerce_payment_event_amount_non_negative CHECK (amount >= 0);
+
+ALTER TABLE commerce_payment_reconciliation_mismatch
+    ALTER COLUMN local_amount TYPE BIGINT USING ROUND(local_amount)::BIGINT;
+ALTER TABLE commerce_payment_reconciliation_mismatch
+    ALTER COLUMN provider_amount TYPE BIGINT USING ROUND(provider_amount)::BIGINT;
+ALTER TABLE commerce_payment_reconciliation_mismatch
+    DROP CONSTRAINT IF EXISTS ck_commerce_payment_reconciliation_mismatch_local_amount_non_negative;
+ALTER TABLE commerce_payment_reconciliation_mismatch
+    ADD CONSTRAINT ck_commerce_payment_reconciliation_mismatch_local_amount_non_negative
+        CHECK (local_amount >= 0);
+ALTER TABLE commerce_payment_reconciliation_mismatch
+    DROP CONSTRAINT IF EXISTS ck_commerce_payment_reconciliation_mismatch_provider_amount_non_negative;
+ALTER TABLE commerce_payment_reconciliation_mismatch
+    ADD CONSTRAINT ck_commerce_payment_reconciliation_mismatch_provider_amount_non_negative
+        CHECK (provider_amount IS NULL OR provider_amount >= 0);

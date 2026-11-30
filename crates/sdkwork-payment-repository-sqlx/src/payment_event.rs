@@ -81,7 +81,7 @@ pub async fn insert_payment_event(
         VALUES
             (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT),
              CAST($5 AS TEXT), CAST($6 AS TEXT), $7, $8, $9, $10, $11, $12,
-             CAST($13 AS NUMERIC), $14, $15, $16, CAST($17 AS JSONB), CAST($18 AS TIMESTAMPTZ))
+             CAST($13 AS BIGINT), $14, $15, $16, CAST($17 AS JSONB), CAST($18 AS TIMESTAMPTZ))
         "#,
     )
     .bind(uuid::Uuid::new_v4().to_string())

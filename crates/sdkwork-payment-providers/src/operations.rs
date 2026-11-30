@@ -8,7 +8,7 @@ use crate::adapter::{
     PaymentCreateRefundRequest, PaymentQueryRefundRequest,
 };
 use crate::error::ProviderError;
-use crate::money::money_to_minor;
+use crate::money::{major_decimal_to_minor, money_to_minor};
 use crate::registry::PaymentProviderRegistry;
 use sdkwork_contract_service::CommerceMoney;
 
@@ -526,24 +526,6 @@ fn normalized_provider_currency(value: Option<&str>) -> Option<String> {
     value
         .map(|value| value.trim().to_ascii_uppercase())
         .filter(|value| value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic()))
-}
-
-fn major_decimal_to_minor(value: &str) -> Option<i64> {
-    let (whole, fraction) = value.trim().split_once('.').unwrap_or((value.trim(), ""));
-    if whole.is_empty()
-        || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > 2
-        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
-    let whole = whole.parse::<i64>().ok()?;
-    let fraction = if fraction.is_empty() {
-        0
-    } else {
-        format!("{fraction:0<2}").parse().ok()?
-    };
-    whole.checked_mul(100)?.checked_add(fraction)
 }
 
 fn provider_refund_submission_state(

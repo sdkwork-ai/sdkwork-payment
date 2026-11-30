@@ -63,8 +63,8 @@ pub(crate) async fn select_payment_channel_postgres(
                          AND rr.country_code IS NULL
                          AND rr.user_segment IS NULL
                          AND rr.risk_level IS NULL
-                         AND (rr.amount_min IS NULL OR CAST(rr.amount_min AS NUMERIC) <= CAST($5 AS NUMERIC))
-                         AND (rr.amount_max IS NULL OR CAST(rr.amount_max AS NUMERIC) >= CAST($5 AS NUMERIC))
+                         AND (rr.amount_min IS NULL OR rr.amount_min <= CAST($5 AS BIGINT))
+                         AND (rr.amount_max IS NULL OR rr.amount_max >= CAST($5 AS BIGINT))
                          AND (rr.starts_at IS NULL OR rr.starts_at <= CURRENT_TIMESTAMP)
                          AND (rr.ends_at IS NULL OR rr.ends_at > CURRENT_TIMESTAMP)
                    ), 2147483647) AS route_priority,

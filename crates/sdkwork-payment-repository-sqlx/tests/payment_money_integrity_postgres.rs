@@ -96,7 +96,7 @@ async fn integrity_pool(label: &str) -> Option<PgPool> {
         "CREATE TABLE commerce_order (\
          id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT NOT NULL DEFAULT '0', \
          owner_user_id TEXT NOT NULL, subject TEXT, status TEXT, \
-         total_amount NUMERIC(18,2), pay_time TIMESTAMPTZ, expired_at TIMESTAMPTZ, \
+         total_amount NUMERIC(20,0), pay_time TIMESTAMPTZ, expired_at TIMESTAMPTZ, \
          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
             .to_owned(),
     ))
@@ -144,7 +144,7 @@ async fn insert_intent(pool: &PgPool, amount: &str, currency: &str) {
          (id, tenant_id, organization_id, owner_user_id, order_id, payment_intent_no, \
           payment_method, provider_code, amount, currency_code, idempotency_key) \
          VALUES ('intent-1', 'tenant-1', '0', 'user-1', 'order-1', 'PI-1', 'card', 'stripe', \
-                 CAST($1 AS NUMERIC), $2, 'intent-idem-1')",
+                 CAST($1 AS BIGINT), $2, 'intent-idem-1')",
     )
     .bind(amount)
     .bind(currency)
@@ -164,7 +164,7 @@ async fn insert_attempt(
          (id, tenant_id, organization_id, owner_user_id, payment_intent_id, order_id, \
           payment_method, provider_code, amount, currency_code, idempotency_key) \
          VALUES ($1, 'tenant-1', '0', 'user-1', $2, 'order-1', 'card', 'stripe', \
-                 CAST('10000' AS NUMERIC), 'USD', $3)",
+                 CAST('10000' AS BIGINT), 'USD', $3)",
     )
     .bind(id)
     .bind(intent_id)
@@ -184,7 +184,7 @@ async fn insert_refund(
         "INSERT INTO commerce_refund \
          (id, tenant_id, organization_id, order_id, payment_attempt_id, refund_no, amount, \
           currency_code, status, requested_by_type, idempotency_key) \
-         VALUES ($1, 'tenant-1', '0', 'order-1', 'attempt-1', $2, CAST($3 AS NUMERIC), \
+         VALUES ($1, 'tenant-1', '0', 'order-1', 'attempt-1', $2, CAST($3 AS BIGINT), \
                  'USD', $4, 'operator', $1)",
     )
     .bind(id)
@@ -245,7 +245,7 @@ async fn captured_money_identity_columns_are_immutable_after_insert() {
         .expect("insert attempt");
 
     for sql in [
-        "UPDATE commerce_payment_intent SET amount = CAST('1' AS NUMERIC) WHERE id = 'intent-1'",
+        "UPDATE commerce_payment_intent SET amount = CAST('1' AS BIGINT) WHERE id = 'intent-1'",
         "UPDATE commerce_payment_intent SET currency_code = 'EUR' WHERE id = 'intent-1'",
         "UPDATE commerce_payment_intent SET order_id = 'order-2' WHERE id = 'intent-1'",
     ] {
@@ -256,7 +256,7 @@ async fn captured_money_identity_columns_are_immutable_after_insert() {
     }
 
     for sql in [
-        "UPDATE commerce_payment_attempt SET amount = CAST('1' AS NUMERIC) WHERE id = 'attempt-1'",
+        "UPDATE commerce_payment_attempt SET amount = CAST('1' AS BIGINT) WHERE id = 'attempt-1'",
         "UPDATE commerce_payment_attempt SET currency_code = 'EUR' WHERE id = 'attempt-1'",
         "UPDATE commerce_payment_attempt SET order_id = 'order-2' WHERE id = 'attempt-1'",
         "UPDATE commerce_payment_attempt SET out_trade_no = 'OT-2' WHERE id = 'attempt-1'",
@@ -274,7 +274,7 @@ async fn captured_money_identity_columns_are_immutable_after_insert() {
          SET status = 'succeeded', version = version + 1, paid_at = NOW(), \
              provider_transaction_id = 'pi_1', \
              callback_payload = '{\"providerStatus\":\"succeeded\"}'::jsonb, \
-             amount = CAST('10000' AS NUMERIC) \
+             amount = CAST('10000' AS BIGINT) \
          WHERE id = 'attempt-1'",
     )
     .execute(&pool)

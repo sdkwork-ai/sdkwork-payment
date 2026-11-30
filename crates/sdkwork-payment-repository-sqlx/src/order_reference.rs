@@ -2,7 +2,7 @@
 //!
 //! Payment must not depend on `sdkwork-order` crates. These queries are foreign-key
 //! lookups only; order lifecycle mutations remain in the order capability.
-use crate::shared::{normalize_stored_money_amount, store_error, string_cell, StringCellRow};
+use crate::shared::{store_error, stored_money_minor, string_cell, StringCellRow};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use sdkwork_contract_service::{CommerceMoney, CommerceServiceError};
 use sdkwork_payment_service::OrderPaymentReferenceQuery;
@@ -86,7 +86,7 @@ fn map_order_payment_reference_row<R: StringCellRow>(
     pay_time: Option<String>,
     currency_code: Option<String>,
 ) -> Result<OrderPaymentReferenceSnapshot, CommerceServiceError> {
-    let total_amount = normalize_stored_money_amount(&string_cell(row, "total_amount"))?;
+    let total_amount = stored_money_minor(&string_cell(row, "total_amount"))?;
     Ok(OrderPaymentReferenceSnapshot {
         expires_at,
         order_id: string_cell(row, "order_id"),

@@ -428,9 +428,9 @@ fn require_currency(
         ));
     }
     // Stripe receives the amount as an integer in the currency's smallest unit.
-    // Our minor-unit convention and the NUMERIC(18,2) storage are two-decimal
-    // only, so a zero- or three-decimal currency would be charged at the wrong
-    // magnitude here even if a caller bypassed the intent-path guard.
+    // The settlement path is two-decimal only, so a zero- or three-decimal
+    // currency would be charged at the wrong magnitude here even if a caller
+    // bypassed the intent-path guard.
     if ensure_currency_supported(&currency).is_err() {
         return Err(ProviderError::invalid_request(
             operation,

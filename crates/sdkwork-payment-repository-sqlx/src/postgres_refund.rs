@@ -18,8 +18,8 @@ use crate::payment_event::{
 use crate::shared::{
     current_timestamp_string, ensure_refund_idempotency_replay_matches,
     ensure_refund_requester_idempotency_replay_matches, money_to_minor_units,
-    normalize_stored_money_amount, organization_scope_bind, resolve_refund_amount,
-    stable_storage_id, store_error, validate_refund_bounds,
+    organization_scope_bind, resolve_refund_amount, stable_storage_id, store_error,
+    stored_money_minor, validate_refund_bounds,
 };
 
 /// Actor attribution for a refund mutation performed by a privileged admin
@@ -144,7 +144,7 @@ impl PostgresCommerceRefundStore {
         // attempt amount), not the order total — PSP refunds (e.g. WeChat
         // `amount.total`) are anchored to the paid amount, so an order whose
         // payment settled below its total must not allow refunding more.
-        let paid_amount = normalize_stored_money_amount(&paid_amount)?;
+        let paid_amount = stored_money_minor(&paid_amount)?;
         let paid_money = CommerceMoney::new(&paid_amount).map_err(CommerceServiceError::storage)?;
         let refund_amount = resolve_refund_amount(&command, &paid_money)?;
         let paid_minor = money_to_minor_units(&paid_amount)?;
@@ -177,7 +177,7 @@ impl PostgresCommerceRefundStore {
                  amount, currency_code, status, refund_reason_code, requested_by_type,
                  requested_by, request_no, idempotency_key, created_at, updated_at)
             VALUES
-                ($1, $2, $3, $4, $5, $6, $7::numeric, $8, 'submitted', $9, $10, $11, $12, $13, $14::timestamptz, $15::timestamptz)
+                ($1, $2, $3, $4, $5, $6, $7::bigint, $8, 'submitted', $9, $10, $11, $12, $13, $14::timestamptz, $15::timestamptz)
             ON CONFLICT (id) DO NOTHING
             "#,
         )
@@ -767,7 +767,7 @@ impl PostgresCommerceRefundStore {
         let provider_code = optional_string_cell(&row, "provider_code");
         let out_trade_no = optional_string_cell(&row, "out_trade_no");
         let refund_amount_minor =
-            money_to_minor_units(&normalize_stored_money_amount(&refund_amount)?)?;
+            money_to_minor_units(&stored_money_minor(&refund_amount)?)?;
         // Serialize the retry decision with refund creation and the other
         // retries for this order. A failed refund no longer reserves capacity,
         // so another refund may have consumed it before this retry lands; the
@@ -1063,10 +1063,10 @@ async fn sum_reserved_refund_amount_in_tx(
     currency_code: &str,
     exclude_refund_id: Option<&str>,
 ) -> Result<i64, CommerceServiceError> {
-    // Money columns store minor-unit integers in NUMERIC(18,2), so the SUM
-    // happens in SQL over BIGINT casts and only the final total crosses back
-    // to Rust — one row instead of one row per refund. `exclude_refund_id`
-    // lets a retry measure the capacity consumed by *other* refunds only.
+    // Money columns are integer minor-unit BIGINTs, so the SUM happens in SQL
+    // and only the final total crosses back to Rust — one row instead of one
+    // row per refund. `exclude_refund_id` lets a retry measure the capacity
+    // consumed by *other* refunds only.
     let row = sqlx::query(
         r#"
         SELECT COALESCE(SUM(CAST(amount AS BIGINT)), 0)::TEXT AS reserved_total
@@ -1202,7 +1202,7 @@ pub(crate) async fn insert_refund_event(
 }
 
 fn map_refund_row(row: sqlx::postgres::PgRow) -> Result<RefundView, CommerceServiceError> {
-    let amount = normalize_stored_money_amount(&string_cell(&row, "amount"))?;
+    let amount = stored_money_minor(&string_cell(&row, "amount"))?;
     Ok(RefundView {
         refund_id: string_cell(&row, "id"),
         refund_no: string_cell(&row, "refund_no"),
