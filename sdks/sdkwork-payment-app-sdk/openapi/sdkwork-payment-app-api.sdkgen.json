@@ -984,8 +984,10 @@
         "tags": [
           "commerce"
         ],
-        "summary": "Create a refund.",
+        "summary": "Deprecated: buyer-initiated refunds moved to the order refund-request flow.",
+        "description": "Always fails closed with 410 Gone. A buyer must create a refund request through POST /app/v3/api/orders/refund_requests on the order gateway, and a merchant administrator must approve it before any provider refund is submitted.",
         "operationId": "refunds.create",
+        "deprecated": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -997,12 +999,12 @@
           }
         },
         "responses": {
-          "201": {
-            "description": "Created",
+          "410": {
+            "description": "Gone — buyer-initiated refunds moved to the order refund-request flow.",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RefundResponse"
+                  "$ref": "#/components/schemas/ProblemDetail"
                 }
               }
             }
