@@ -44,6 +44,29 @@ Each admin package follows the same controller pattern: `createSdkWorkPagedListS
 - Backend API prefix: `/backend/v3/api/payments`
 - Table prefix: `commerce_`
 
+### Money units
+
+Money is an integer minor-unit value end to end (`DATABASE_SPEC.md` §14 / DB094, `API_SPEC.md`
+§13.2). Every payment money column is `BIGINT` minor units with a non-negative `CHECK`
+(`commerce_payment_intent.amount`, `commerce_payment_attempt.amount`, `commerce_refund.amount`,
+`commerce_payment_event.amount`, `commerce_payment_reconciliation_run.total_difference_amount`,
+`commerce_payment_reconciliation_mismatch.local_amount` / `provider_amount`,
+`commerce_payment_route_rule.amount_min` / `amount_max`). Storage and transport never carry a
+major-unit decimal, so readers parse stored values as integers and reject a fractional value
+instead of guessing a unit.
+
+The only conversion points are protocol boundaries:
+
+- Outbound: `sdkwork-payment-providers::money::minor_to_decimal_string_for` renders a minor-unit
+  amount at the currency scale for Alipay/PayPal request fields.
+- Inbound: `sdkwork-payment-providers::money::major_decimal_to_minor` parses Alipay/PayPal
+  response and notification decimals into minor units; the webhook amount extractor and the
+  provider query path both call this single function, so an amount is rescaled exactly once.
+
+Display formatting (`formatAdminAmount` in the console, `formatSdkworkPaymentCurrencyMinor` in
+the TypeScript facade) consumes minor units through `formatMoneyMinorUnits` and divides by the
+currency exponent only for rendering.
+
 ## HTTP contract layer
 
 ### SdkWorkApiResponse envelope (`API_SPEC.md` §4.5 / §15 / §16)

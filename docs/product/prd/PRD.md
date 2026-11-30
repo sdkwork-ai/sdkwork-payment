@@ -50,6 +50,17 @@ Primary API prefixes:
 
 Migration status: **complete** (Phase 5 production hardening closed — see PRD §10).
 
+### Money representation
+
+Every payment money field — intent amount, attempt amount, refund amount, reconciliation
+mismatch/difference amounts, and lifecycle-event amount — is an **integer in the currency's
+smallest unit** (fen/cents for CNY/USD), never a major-unit decimal. The database columns are
+`BIGINT` minor units guarded by a non-negative `CHECK`; the API transmits the same integer
+minor-unit string; provider protocols that report major-unit decimals (Alipay `total_amount`,
+PayPal `amount.value`) are converted to minor units exactly once at the adapter boundary.
+Rounding and division by the currency exponent happen only in the display layer, so a stored
+amount, an API response, and a provider request always agree by construction.
+
 ## 5. Payment Method Catalog
 
 The system supports 16 payment method keys across 5 providers, defined in `admin-constants.ts` and the backend OpenAPI `PaymentMethod` schema:
