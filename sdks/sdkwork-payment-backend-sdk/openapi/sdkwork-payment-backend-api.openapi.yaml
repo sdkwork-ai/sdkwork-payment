@@ -322,6 +322,81 @@
         "x-sdkwork-permission": "commerce.payments.intents.read"
       }
     },
+    "/backend/v3/api/payments/intents/{paymentIntentId}/events": {
+      "get": {
+        "tags": [
+          "payments"
+        ],
+        "summary": "Payment intent lifecycle events.",
+        "description": "Append-only intent, attempt, and refund lifecycle events for one payment intent, oldest first. Replayed callbacks that leave the status unchanged produce no event.",
+        "operationId": "intents.events.list",
+        "parameters": [
+          {
+            "name": "paymentIntentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Page"
+          },
+          {
+            "$ref": "#/components/parameters/PageSize"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentEventListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": [],
+            "AccessToken": []
+          }
+        ],
+        "x-sdkwork-auth-mode": "dual-token",
+        "x-sdkwork-forbid-credential-headers": false,
+        "x-sdkwork-owner": "sdkwork-payment",
+        "x-sdkwork-api-authority": "sdkwork-payment-backend-api",
+        "x-sdkwork-domain": "commerce",
+        "x-sdkwork-resource": "paymentEvents",
+        "x-sdkwork-request-context": "WebRequestContext",
+        "x-sdkwork-api-surface": "backend-api",
+        "x-sdkwork-server-request-id": true,
+        "x-sdkwork-permission": "commerce.payments.intents.read"
+      }
+    },
     "/backend/v3/api/payments/refunds": {
       "get": {
         "tags": [
@@ -6237,6 +6312,128 @@
                     "type": "array",
                     "items": {
                       "$ref": "#/components/schemas/PaymentIntent"
+                    }
+                  },
+                  "pageInfo": {
+                    "$ref": "#/components/schemas/PageInfo"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "PaymentEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "paymentIntentId",
+          "eventType",
+          "toStatus",
+          "amount",
+          "currencyCode",
+          "source",
+          "payload",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "paymentIntentId": {
+            "type": "string"
+          },
+          "paymentAttemptId": {
+            "type": "string"
+          },
+          "refundId": {
+            "type": "string"
+          },
+          "eventType": {
+            "type": "string",
+            "enum": [
+              "intent_created",
+              "attempt_created",
+              "attempt_processing",
+              "attempt_succeeded",
+              "attempt_failed",
+              "attempt_canceled",
+              "attempt_closed",
+              "refund_created",
+              "refund_processing",
+              "refund_succeeded",
+              "refund_failed"
+            ]
+          },
+          "fromStatus": {
+            "type": "string"
+          },
+          "toStatus": {
+            "type": "string"
+          },
+          "providerCode": {
+            "type": "string"
+          },
+          "providerTransactionId": {
+            "type": "string"
+          },
+          "outTradeNo": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "Payment amount as an integer in the currency's smallest unit (minor units, e.g. cents).",
+            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+          },
+          "currencyCode": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "owner_checkout",
+              "provider_callback",
+              "admin",
+              "reconciliation",
+              "system"
+            ]
+          },
+          "actorId": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PaymentEventListResponse": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SdkWorkApiResponse"
+          },
+          {
+            "type": "object",
+            "required": [
+              "data"
+            ],
+            "properties": {
+              "data": {
+                "type": "object",
+                "required": [
+                  "items",
+                  "pageInfo"
+                ],
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/PaymentEvent"
                     }
                   },
                   "pageInfo": {

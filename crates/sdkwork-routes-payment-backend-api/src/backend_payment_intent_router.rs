@@ -35,6 +35,15 @@ pub trait CommerceBackendPaymentIntentStore: Send + Sync {
         payment_intent_id: String,
         tenant_scope: TenantScope,
     ) -> CommerceBackendPaymentIntentFuture<'a, Option<BackendPaymentIntentView>>;
+    /// Lifecycle timeline for one payment intent, oldest first. `None` means
+    /// the intent does not exist in the caller's tenant scope.
+    fn list_payment_intent_events<'a>(
+        &'a self,
+        payment_intent_id: String,
+        tenant_scope: TenantScope,
+        limit: i64,
+        offset: i64,
+    ) -> CommerceBackendPaymentIntentFuture<'a, Option<BackendPaymentEventListPage>>;
 }
 
 /// One currency bucket of the filtered result set. `amount` is an integer
@@ -67,6 +76,32 @@ pub struct BackendPaymentIntentSummary {
 #[derive(Debug, Clone)]
 pub struct BackendPaymentIntentListPage {
     pub items: Vec<BackendPaymentIntentView>,
+    pub total_items: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackendPaymentEventView {
+    pub id: String,
+    pub payment_intent_id: String,
+    pub payment_attempt_id: Option<String>,
+    pub refund_id: Option<String>,
+    pub event_type: String,
+    pub from_status: Option<String>,
+    pub to_status: String,
+    pub provider_code: Option<String>,
+    pub provider_transaction_id: Option<String>,
+    pub out_trade_no: Option<String>,
+    pub amount: String,
+    pub currency_code: String,
+    pub source: String,
+    pub actor_id: Option<String>,
+    pub payload: serde_json::Value,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackendPaymentEventListPage {
+    pub items: Vec<BackendPaymentEventView>,
     pub total_items: i64,
 }
 /// C12 修复：Backend 查询必须携带租户范围，避免跨租户数据泄露。
@@ -163,6 +198,34 @@ struct BackendPaymentIntentResponse {
     status: String,
     created_at: String,
     updated_at: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackendPaymentEventResponse {
+    id: String,
+    payment_intent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payment_attempt_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refund_id: Option<String>,
+    event_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_status: Option<String>,
+    to_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_transaction_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    out_trade_no: Option<String>,
+    amount: String,
+    currency_code: String,
+    source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actor_id: Option<String>,
+    payload: serde_json::Value,
+    created_at: String,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -350,6 +413,30 @@ impl CommerceBackendPaymentIntentStore for PostgresBackendPaymentIntentStore {
             Ok(row.as_ref().map(map_payment_intent_row_pg))
         })
     }
+
+    fn list_payment_intent_events<'a>(
+        &'a self,
+        payment_intent_id: String,
+        tenant_scope: TenantScope,
+        limit: i64,
+        offset: i64,
+    ) -> CommerceBackendPaymentIntentFuture<'a, Option<BackendPaymentEventListPage>> {
+        Box::pin(async move {
+            let page = sdkwork_payment_repository_sqlx::list_payment_events_for_intent_postgres(
+                &self.pool,
+                &tenant_scope.tenant_id,
+                tenant_scope.organization_id.as_deref(),
+                &payment_intent_id,
+                limit,
+                offset,
+            )
+            .await?;
+            Ok(page.map(|page| BackendPaymentEventListPage {
+                items: page.items.into_iter().map(map_payment_event).collect(),
+                total_items: page.total_items,
+            }))
+        })
+    }
 }
 pub fn backend_payment_intent_router_with_postgres_pool(pool: PgPool) -> Router {
     build_backend_payment_intent_router(Arc::new(PostgresBackendPaymentIntentStore::new(pool)))
@@ -370,7 +457,62 @@ pub fn build_backend_payment_intent_router(
             "/backend/v3/api/payments/intents/{paymentIntentId}",
             get(retrieve_payment_intent),
         )
+        .route(
+            "/backend/v3/api/payments/intents/{paymentIntentId}/events",
+            get(list_payment_intent_events),
+        )
         .with_state(BackendPaymentIntentState { store })
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct BackendPaymentEventListParams {
+    #[serde(default)]
+    page: Option<i64>,
+    #[serde(default, rename = "page_size")]
+    page_size: Option<i64>,
+}
+
+async fn list_payment_intent_events(
+    State(state): State<BackendPaymentIntentState>,
+    runtime_context: Option<Extension<IamAppContext>>,
+    request_context: Option<Extension<WebRequestContext>>,
+    Path(payment_intent_id): Path<String>,
+    Query(params): Query<BackendPaymentEventListParams>,
+) -> Response {
+    let ctx = request_context.as_ref().map(|Extension(value)| value);
+    let subject = match backend_runtime_subject_from_extension(runtime_context) {
+        Ok(subject) => subject,
+        Err(message) => return unauthorized(ctx, message),
+    };
+    let page_params = OffsetListPageParams::parse(params.page, params.page_size);
+    match state
+        .store
+        .list_payment_intent_events(
+            payment_intent_id,
+            TenantScope {
+                tenant_id: subject.tenant_id,
+                organization_id: subject.organization_id,
+            },
+            page_params.page_size,
+            page_params.offset,
+        )
+        .await
+    {
+        Ok(Some(page)) => {
+            let items: Vec<_> = page
+                .items
+                .into_iter()
+                .map(map_payment_event_response)
+                .collect();
+            success_list(ctx, items, page.total_items, page_params)
+        }
+        Ok(None) => not_found(ctx, "payment intent was not found"),
+        Err(error) => backend_payment_intent_error_response(
+            ctx,
+            "payment intent lifecycle events are unavailable",
+            error,
+        ),
+    }
 }
 async fn summarize_payment_intents(
     State(state): State<BackendPaymentIntentState>,
@@ -540,6 +682,51 @@ fn map_payment_intent(value: BackendPaymentIntentView) -> BackendPaymentIntentRe
         updated_at: value.updated_at,
     }
 }
+
+fn map_payment_event(
+    record: sdkwork_payment_repository_sqlx::PaymentEventRecord,
+) -> BackendPaymentEventView {
+    BackendPaymentEventView {
+        id: record.id,
+        payment_intent_id: record.payment_intent_id,
+        payment_attempt_id: record.payment_attempt_id,
+        refund_id: record.refund_id,
+        event_type: record.event_type,
+        from_status: record.from_status,
+        to_status: record.to_status,
+        provider_code: record.provider_code,
+        provider_transaction_id: record.provider_transaction_id,
+        out_trade_no: record.out_trade_no,
+        amount: record.amount,
+        currency_code: record.currency_code,
+        source: record.source,
+        actor_id: record.actor_id,
+        payload: record.payload,
+        created_at: record.created_at,
+    }
+}
+
+fn map_payment_event_response(value: BackendPaymentEventView) -> BackendPaymentEventResponse {
+    BackendPaymentEventResponse {
+        id: value.id,
+        payment_intent_id: value.payment_intent_id,
+        payment_attempt_id: value.payment_attempt_id,
+        refund_id: value.refund_id,
+        event_type: value.event_type,
+        from_status: value.from_status,
+        to_status: value.to_status,
+        provider_code: value.provider_code,
+        provider_transaction_id: value.provider_transaction_id,
+        out_trade_no: value.out_trade_no,
+        amount: value.amount,
+        currency_code: value.currency_code,
+        source: value.source,
+        actor_id: value.actor_id,
+        payload: value.payload,
+        created_at: value.created_at,
+    }
+}
+
 fn aggregate_payment_intent_summary(rows: &[PgRow]) -> BackendPaymentIntentSummary {
     use std::collections::BTreeMap;
     let mut amounts: BTreeMap<String, (i128, i64)> = BTreeMap::new();
@@ -608,7 +795,9 @@ fn pg_string(row: &PgRow, column: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{map_payment_intent, BackendPaymentIntentView};
+    use super::{
+        map_payment_event, map_payment_event_response, map_payment_intent, BackendPaymentIntentView,
+    };
     #[test]
     fn payment_intent_response_uses_the_openapi_id_field() {
         let response = map_payment_intent(BackendPaymentIntentView {
@@ -629,5 +818,37 @@ mod tests {
         let value = serde_json::to_value(response).expect("serialize payment intent response");
         assert_eq!(value["id"], "intent-1");
         assert!(value.get("paymentIntentId").is_none());
+    }
+
+    #[test]
+    fn payment_event_response_uses_camel_case_lifecycle_fields() {
+        let response = map_payment_event_response(map_payment_event(
+            sdkwork_payment_repository_sqlx::PaymentEventRecord {
+                id: "event-1".to_owned(),
+                payment_intent_id: "intent-1".to_owned(),
+                payment_attempt_id: Some("attempt-1".to_owned()),
+                refund_id: None,
+                event_type: "attempt_succeeded".to_owned(),
+                from_status: Some("pending".to_owned()),
+                to_status: "succeeded".to_owned(),
+                provider_code: Some("stripe".to_owned()),
+                provider_transaction_id: Some("pi_1".to_owned()),
+                out_trade_no: Some("trade-1".to_owned()),
+                amount: "8888".to_owned(),
+                currency_code: "USD".to_owned(),
+                source: "provider_callback".to_owned(),
+                actor_id: None,
+                payload: serde_json::json!({"orderId": "order-1"}),
+                created_at: "2026-07-20T00:00:00Z".to_owned(),
+            },
+        ));
+        let value = serde_json::to_value(response).expect("serialize payment event");
+        assert_eq!(value["paymentIntentId"], "intent-1");
+        assert_eq!(value["eventType"], "attempt_succeeded");
+        assert_eq!(value["fromStatus"], "pending");
+        assert_eq!(value["toStatus"], "succeeded");
+        assert_eq!(value["source"], "provider_callback");
+        assert_eq!(value["payload"]["orderId"], "order-1");
+        assert!(value.get("event_type").is_none());
     }
 }

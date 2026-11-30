@@ -50,6 +50,13 @@ const HTTP_ROUTES: &[HttpRoute] = &[
         "intents.retrieve",
     )
     .with_required_permission("commerce.payments.intents.read"),
+    HttpRoute::dual_token(
+        HttpMethod::Get,
+        "/backend/v3/api/payments/intents/{paymentIntentId}/events",
+        "payments",
+        "intents.events.list",
+    )
+    .with_required_permission("commerce.payments.intents.read"),
     // === Refund operations ===
     HttpRoute::dual_token(
         HttpMethod::Get,

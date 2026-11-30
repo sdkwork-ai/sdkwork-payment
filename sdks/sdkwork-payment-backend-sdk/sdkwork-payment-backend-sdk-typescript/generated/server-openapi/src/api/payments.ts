@@ -1,7 +1,7 @@
 import { backendApiPath } from './paths';
 import type { ApiRequestOptions, HttpClient } from '../http/client';
 
-import type { AuditEvent, CashierTokenKeySetCommand, CashierTokenSecretReveal, CashierTokenSetting, CashierTokenSettingRotateCommand, CashierTokenSettingUpdateCommand, Certificate, CheckAttemptStatusCommand, CheckAttemptStatusResult, CheckoutScenePolicyItem, CheckoutScenePolicyUpsertRequest, CreateCertificateCommand, CreatePaymentChannelCommand, CreatePaymentMethodCommand, CreateProviderAccountCommand, CreateReconciliationRunCommand, CreateRefundCommand, CreateRouteRuleCommand, CreateSubMerchantCommand, CreateTestPaymentCommand, CredentialRotateCommand, NotifyDomain, NotifyDomainCreateRequest, NotifyDomainUpdateRequest, PageInfo, PaymentAttempt, PaymentChannel, PaymentDomainSetting, PaymentIntent, PaymentIntentSummary, PaymentMethod, ProviderAccount, ProviderAccountTestCommand, ProviderAccountTestResult, ReconciliationRun, ReconciliationRunsExecuteRequest, Refund, RefundSummary, RetryRefundCommand, RouteRule, SandboxTriggerCommand, SandboxTriggerResult, SdkWorkCommandData, SubMerchant, TestPayment, TestPaymentActionResult, TestPaymentCancelCommand, TestPaymentNotificationCommand, TestPaymentNotificationResult, TestPaymentProducts, TestPaymentRefundCommand, TestPaymentRefundResult, TestPaymentSettleCommand, UpdatePaymentChannelCommand, UpdatePaymentDomainSettingRequest, UpdatePaymentMethodCommand, UpdateProviderAccountCommand, UpdateRouteRuleCommand, UpdateSubMerchantCommand, WebhookEvent, WebhookEventsReplayRequest, WebhookSignatureTestCommand, WebhookSignatureTestResult } from '../types';
+import type { AuditEvent, CashierTokenKeySetCommand, CashierTokenSecretReveal, CashierTokenSetting, CashierTokenSettingRotateCommand, CashierTokenSettingUpdateCommand, Certificate, CheckAttemptStatusCommand, CheckAttemptStatusResult, CheckoutScenePolicyItem, CheckoutScenePolicyUpsertRequest, CreateCertificateCommand, CreatePaymentChannelCommand, CreatePaymentMethodCommand, CreateProviderAccountCommand, CreateReconciliationRunCommand, CreateRefundCommand, CreateRouteRuleCommand, CreateSubMerchantCommand, CreateTestPaymentCommand, CredentialRotateCommand, NotifyDomain, NotifyDomainCreateRequest, NotifyDomainUpdateRequest, PageInfo, PaymentAttempt, PaymentChannel, PaymentDomainSetting, PaymentEvent, PaymentIntent, PaymentIntentSummary, PaymentMethod, ProviderAccount, ProviderAccountTestCommand, ProviderAccountTestResult, ReconciliationRun, ReconciliationRunsExecuteRequest, Refund, RefundSummary, RetryRefundCommand, RouteRule, SandboxTriggerCommand, SandboxTriggerResult, SdkWorkCommandData, SubMerchant, TestPayment, TestPaymentActionResult, TestPaymentCancelCommand, TestPaymentNotificationCommand, TestPaymentNotificationResult, TestPaymentProducts, TestPaymentRefundCommand, TestPaymentRefundResult, TestPaymentSettleCommand, UpdatePaymentChannelCommand, UpdatePaymentDomainSettingRequest, UpdatePaymentMethodCommand, UpdateProviderAccountCommand, UpdateRouteRuleCommand, UpdateSubMerchantCommand, WebhookEvent, WebhookEventsReplayRequest, WebhookSignatureTestCommand, WebhookSignatureTestResult } from '../types';
 
 
 export class PaymentsDevTestPaymentProductsApi {
@@ -1046,6 +1046,29 @@ export class PaymentsRefundsApi {
   }
 }
 
+export interface PaymentsIntentsEventsListParams {
+  page?: number;
+  pageSize?: number;
+}
+
+export class PaymentsIntentsEventsApi {
+  private client: HttpClient;
+
+  constructor(client: HttpClient) {
+    this.client = client;
+  }
+
+
+/** Payment intent lifecycle events. */
+  async list(paymentIntentId: string, params?: PaymentsIntentsEventsListParams, requestOptions?: ApiRequestOptions): Promise<{ items: PaymentEvent[]; pageInfo: PageInfo; }> {
+    const query = buildQueryString([
+      { name: 'page', value: params?.page, style: 'form', explode: true, allowReserved: false },
+      { name: 'page_size', value: params?.pageSize, style: 'form', explode: true, allowReserved: false },
+    ]);
+    return this.client.request<{ items: PaymentEvent[]; pageInfo: PageInfo; }>(appendQueryString(backendApiPath(`/payments/intents/${serializePathParameter(paymentIntentId, { name: 'paymentIntentId', style: 'simple', explode: false })}/events`), query), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'GET' as any, sdkworkUnwrapKind: 'page' });
+  }
+}
+
 export interface PaymentsIntentsSummaryRetrieveParams {
   q?: string;
   status?: string;
@@ -1098,10 +1121,12 @@ export interface PaymentsIntentsListParams {
 export class PaymentsIntentsApi {
   private client: HttpClient;
   public readonly summary: PaymentsIntentsSummaryApi;
+  public readonly events: PaymentsIntentsEventsApi;
 
   constructor(client: HttpClient) {
     this.client = client;
     this.summary = new PaymentsIntentsSummaryApi(client);
+    this.events = new PaymentsIntentsEventsApi(client);
   }
 
 

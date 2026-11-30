@@ -15,7 +15,7 @@ SDKWork-owned backend/admin contract for the `commerce.payment` capability.
 
 | Resource | Operations |
 | --- | --- |
-| `payments.intents` | list, retrieve |
+| `payments.intents` | list, retrieve, events.list |
 | `payments.methods` | list, create, update |
 | `payments.providerAccounts` | list, create, update, test, credentials.rotate |
 | `payments.channels` | list, create |

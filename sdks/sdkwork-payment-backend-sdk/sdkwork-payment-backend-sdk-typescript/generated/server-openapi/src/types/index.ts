@@ -30,6 +30,8 @@ export type { SdkWorkAsyncResponse } from './sdk-work-async-response';
 export type { PaymentIntent } from './payment-intent';
 export type { PaymentIntentResponse } from './payment-intent-response';
 export type { PaymentIntentListResponse } from './payment-intent-list-response';
+export type { PaymentEvent } from './payment-event';
+export type { PaymentEventListResponse } from './payment-event-list-response';
 export type { PaymentIntentSummaryResponse } from './payment-intent-summary-response';
 export type { PaymentIntentSummary } from './payment-intent-summary';
 export type { RefundSummaryResponse } from './refund-summary-response';
