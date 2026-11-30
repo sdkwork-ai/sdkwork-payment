@@ -130,7 +130,7 @@ pub async fn claim_reconciliation_run_postgres(
                TO_CHAR(period_end AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS period_end,
                status, currency_code,
                (status = 'running'
-                AND updated_at > NOW() - make_interval(secs => CAST($5 AS DOUBLE PRECISION))) AS fresh_running
+                AND updated_at > NOW() - make_interval(secs => CAST($4 AS DOUBLE PRECISION))) AS fresh_running
         FROM commerce_payment_reconciliation_run
         WHERE id = CAST($1 AS TEXT)
           AND tenant_id = CAST($2 AS TEXT)

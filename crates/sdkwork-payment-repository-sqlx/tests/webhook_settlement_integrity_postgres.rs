@@ -72,15 +72,26 @@ async fn test_pool(label: &str) -> Option<PgPool> {
 }
 
 async fn seed_attempt(pool: &PgPool, label: &str, currency: &str) {
+    // One order per attempt: a real order is paid by exactly one capture, and
+    // the settlement path now rejects a second succeeded attempt on one order.
+    sqlx::query(
+        "INSERT INTO commerce_order (id, tenant_id, organization_id, owner_user_id) \
+         VALUES ($1, 'tenant-1', '0', 'user-1') ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(format!("order-{label}"))
+    .execute(pool)
+    .await
+    .expect("seed order identity for attempt");
     sqlx::query(
         "INSERT INTO commerce_payment_intent \
          (id, tenant_id, owner_user_id, order_id, payment_intent_no, payment_method, provider_code, \
           amount, currency_code, idempotency_key) \
-         VALUES ($1, 'tenant-1', 'user-1', 'order-1', $1, 'card', 'stripe', \
+         VALUES ($1, 'tenant-1', 'user-1', $3, $1, 'card', 'stripe', \
                  CAST('8888' AS NUMERIC), $2, $1)",
     )
     .bind(format!("intent-{label}"))
     .bind(currency)
+    .bind(format!("order-{label}"))
     .execute(pool)
     .await
     .expect("seed payment intent");
@@ -88,13 +99,14 @@ async fn seed_attempt(pool: &PgPool, label: &str, currency: &str) {
         "INSERT INTO commerce_payment_attempt \
          (id, tenant_id, owner_user_id, payment_intent_id, order_id, payment_method, provider_code, \
           out_trade_no, amount, currency_code, idempotency_key) \
-         VALUES ($1, 'tenant-1', 'user-1', $2, 'order-1', 'card', 'stripe', $4, \
+         VALUES ($1, 'tenant-1', 'user-1', $2, $5, 'card', 'stripe', $4, \
                  CAST('8888' AS NUMERIC), $3, $1)",
     )
     .bind(format!("attempt-{label}"))
     .bind(format!("intent-{label}"))
     .bind(currency)
     .bind(format!("trade-{label}"))
+    .bind(format!("order-{label}"))
     .execute(pool)
     .await
     .expect("seed payment attempt");
@@ -348,7 +360,7 @@ async fn seed_refund(pool: &PgPool, refund_no: &str, currency: &str) {
     sqlx::query(
         "INSERT INTO commerce_refund \
          (id, tenant_id, order_id, payment_attempt_id, refund_no, amount, currency_code, status, idempotency_key) \
-         VALUES ($1, 'tenant-1', 'order-1', 'attempt-refund', $1, 8888, $2, 'submitted', $1)",
+         VALUES ($1, 'tenant-1', 'order-refund', 'attempt-refund', $1, 8888, $2, 'submitted', $1)",
     )
     .bind(refund_no)
     .bind(currency)

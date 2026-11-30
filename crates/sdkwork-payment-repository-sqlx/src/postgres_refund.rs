@@ -522,7 +522,7 @@ impl PostgresCommerceRefundStore {
               AND r.id = CAST($4 AS TEXT)
               AND r.deleted_at IS NULL
             LIMIT 1
-            FOR UPDATE
+            FOR UPDATE OF r
             "#,
         )
         .bind(tenant_id)
@@ -739,7 +739,7 @@ impl PostgresCommerceRefundStore {
               AND r.id = CAST($4 AS TEXT)
               AND r.deleted_at IS NULL
             LIMIT 1
-            FOR UPDATE
+            FOR UPDATE OF r
             "#,
         )
         .bind(tenant_id)

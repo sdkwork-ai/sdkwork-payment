@@ -340,8 +340,9 @@ async fn failed_refund_retry_cannot_exceed_remaining_refundable_amount() {
         .expect_err("retrying A must fail closed once B consumed the capacity");
     assert!(
         matches!(error.kind(), CommerceServiceErrorKind::Conflict),
-        "over-refund retry must be a conflict, got {:?}",
-        error.kind()
+        "over-refund retry must be a conflict, got {:?}: {}",
+        error.kind(),
+        error.message()
     );
     assert_eq!(
         "refund amount exceeds remaining refundable amount",
