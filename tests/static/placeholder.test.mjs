@@ -1,14 +1,32 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const seedRoot = path.join(root, "database", "seeds");
+const baselineRoot = path.join(root, "database", "ddl", "baseline", "postgres");
+const migrationRoot = path.join(root, "database", "migrations", "postgres");
 
 async function readSeed(relativePath) {
   return readFile(path.join(seedRoot, relativePath), "utf8");
+}
+
+async function readPaymentDdl() {
+  const baselineFiles = (await readdir(baselineRoot)).filter((name) =>
+    name.endsWith(".sql"),
+  );
+  const migrationFiles = (await readdir(migrationRoot)).filter((name) =>
+    name.endsWith(".up.sql"),
+  );
+  const baseline = await Promise.all(
+    baselineFiles.map((name) => readFile(path.join(baselineRoot, name), "utf8")),
+  );
+  const migrations = await Promise.all(
+    migrationFiles.map((name) => readFile(path.join(migrationRoot, name), "utf8")),
+  );
+  return [...baseline, ...migrations].join("\n");
 }
 
 test("payment seed profiles select a complete and safe environment template", async () => {
@@ -131,4 +149,47 @@ test("payment JSON seeds preserve PostgreSQL jsonb and SQLite portability", asyn
 
   const upgrade = await readSeed("common/006_upgrade_bootstrap_templates.sql");
   assert.doesNotMatch(upgrade, /json_(?:set|patch|extract)/i);
+});
+
+test("payment attempt idempotency is enforced by a real database unique key", async () => {
+  const ddl = await readPaymentDdl();
+
+  // The historical index keyed its last column on the primary key (`id`), so it
+  // could never reject a duplicate. The shipped unique index must cover the
+  // business idempotency identity instead.
+  assert.match(
+    ddl,
+    /CREATE UNIQUE INDEX IF NOT EXISTS ux_commerce_payment_attempt_idempotency\s+ON commerce_payment_attempt \(tenant_id, payment_intent_id, idempotency_key\)/,
+    "ux_commerce_payment_attempt_idempotency must uniquely key (tenant_id, payment_intent_id, idempotency_key)",
+  );
+  assert.match(
+    ddl,
+    /DROP INDEX IF EXISTS ux_commerce_payment_attempt_idempotency/,
+    "the non-constraining legacy index must be replaced by the new migration",
+  );
+});
+
+test("payment captured-money identity is guarded by immutability triggers", async () => {
+  const ddl = await readPaymentDdl();
+
+  for (const [trigger, table] of [
+    ["trg_commerce_payment_intent_money_immutable", "commerce_payment_intent"],
+    ["trg_commerce_payment_attempt_money_immutable", "commerce_payment_attempt"],
+  ]) {
+    assert.match(
+      ddl,
+      new RegExp(
+        `CREATE TRIGGER ${trigger}\\s+BEFORE UPDATE ON ${table}\\s+FOR EACH ROW\\s+EXECUTE FUNCTION`,
+      ),
+      `${trigger} must exist on ${table}`,
+    );
+  }
+
+  for (const column of ["amount", "currency_code", "order_id", "out_trade_no"]) {
+    assert.match(
+      ddl,
+      new RegExp(`NEW\\.${column} IS DISTINCT FROM OLD\\.${column}`),
+      `the immutability guard must compare ${column}`,
+    );
+  }
 });

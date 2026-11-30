@@ -43,6 +43,24 @@
       "lock_timeout": "2s",
       "statement_timeout": "30s",
       "correctionReason": "The historical migration has no metadata header or explicit transaction; the sidecar records its actual non-transactional DDL and paired down migration."
+    },
+    "0012_payment_attempt_idempotency_unique.up.sql": {
+      "engine": "postgres",
+      "reversible": "true",
+      "rollback": "down-migration (restore the previous non-constraining index)",
+      "transactional": "true",
+      "lock": "heavyweight",
+      "lock_timeout": "2s",
+      "statement_timeout": "30s"
+    },
+    "0013_payment_money_immutability.up.sql": {
+      "engine": "postgres",
+      "reversible": "true",
+      "rollback": "down-migration (drop both immutability triggers and functions)",
+      "transactional": "true",
+      "lock": "lightweight",
+      "lock_timeout": "2s",
+      "statement_timeout": "30s"
     }
   }
 }
