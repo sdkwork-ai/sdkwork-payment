@@ -1,17 +1,13 @@
 import { appApiPath } from './paths';
 import type { ApiRequestOptions, HttpClient } from '../http/client';
 
-import type { CreatePaymentCommand, CreatePaymentIntentCommand, CreateRefundCommand, PageInfo, Payment, PaymentAttempt, PaymentIntent, PaymentMethod, PaymentRecord, PaymentStatistics, ProblemDetail, ReconcilePaymentCommand, Refund, SdkWorkCommandData } from '../types';
+import type { CreatePaymentCommand, CreatePaymentIntentCommand, PageInfo, Payment, PaymentAttempt, PaymentIntent, PaymentMethod, PaymentRecord, PaymentStatistics, ReconcilePaymentCommand, Refund, SdkWorkCommandData } from '../types';
 
 
 export interface CommerceRefundsListParams {
   page?: number;
   pageSize?: number;
   status?: string;
-}
-
-export interface CommerceRefundsCreateParams {
-  idempotencyKey: string;
 }
 
 export class CommerceRefundsApi {
@@ -30,17 +26,6 @@ export class CommerceRefundsApi {
       { name: 'status', value: params?.status, style: 'form', explode: true, allowReserved: false },
     ]);
     return this.client.request<{ items: Refund[]; pageInfo: PageInfo; }>(appendQueryString(appApiPath(`/refunds`), query), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'GET' as any, sdkworkUnwrapKind: 'page' });
-  }
-
-/** Deprecated: buyer-initiated refunds moved to the order refund-request flow. */
-  async create(body: CreateRefundCommand, params: CommerceRefundsCreateParams, requestOptions?: ApiRequestOptions): Promise<ProblemDetail> {
-    const requestHeaders = buildRequestHeaders(
-      {
-        'Idempotency-Key': { value: params.idempotencyKey, style: 'simple', explode: false },
-      },
-      {}
-    );
-    return this.client.request<ProblemDetail>(appApiPath(`/refunds`), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'POST' as any, body, contentType: 'application/json', ...(requestHeaders !== undefined ? { headers: requestHeaders } : {}), sdkworkUnwrapKind: 'data' });
   }
 
 /** Retrieve a refund. */

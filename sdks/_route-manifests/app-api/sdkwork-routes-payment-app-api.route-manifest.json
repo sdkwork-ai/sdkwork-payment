@@ -152,15 +152,6 @@
       }
     },
     {
-      "method": "POST",
-      "path": "/app/v3/api/refunds",
-      "operationId": "refunds.create",
-      "source": {
-        "routeCrate": "sdkwork-routes-payment-app-api",
-        "openApiAuthority": "apis/app-api/payment/sdkwork-payment-app-api.openapi.yaml"
-      }
-    },
-    {
       "method": "GET",
       "path": "/app/v3/api/refunds/{refundId}",
       "operationId": "refunds.retrieve",

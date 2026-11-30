@@ -38,12 +38,14 @@ Buyers, finance operators, payment integrators, and reconciliation staff.
 
 - Payment methods, records, statistics, reconcile flows.
 - Payment intents, attempts, and owner-order payment orchestration.
-- Refunds.
+- Refunds. Buyer-initiated refund *creation* is owned by the Order refund-request flow
+  (`POST /app/v3/api/orders/refund_requests`) and requires merchant approval; the Payment
+  app surface exposes owner-scoped refund **reads** only.
 - Backend payment admin: methods, payment accounts, channels, route rules, sub-merchants, certificates, refund operations, webhook event management, reconciliation.
 
 Primary API prefixes:
 
-- App: `/app/v3/api/payments`, `/app/v3/api/refunds`
+- App: `/app/v3/api/payments`, `/app/v3/api/refunds` (reads only)
 - Backend: `/backend/v3/api/payments`
 
 Migration status: **complete** (Phase 5 production hardening closed — see PRD §10).

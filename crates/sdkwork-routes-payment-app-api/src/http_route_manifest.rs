@@ -120,13 +120,8 @@ const HTTP_ROUTES: &[HttpRoute] = &[
         "payments.webhooks.receiveDeprecated",
     ),
     // === Refund ===
-    HttpRoute::dual_token(
-        HttpMethod::Post,
-        "/app/v3/api/refunds",
-        "commerce",
-        "refunds.create",
-    )
-    .with_idempotent(true),
+    // Buyer-initiated creation is retired: the order module owns the refund
+    // request lifecycle. Owner-scoped reads stay here.
     HttpRoute::dual_token(
         HttpMethod::Get,
         "/app/v3/api/refunds",
@@ -238,10 +233,18 @@ mod tests {
             .filter(|route| route.idempotent)
             .map(|route| route.operation_id)
             .collect();
-        // 鑷冲皯瑕嗙洊鏍稿績鍐欐搷浣滐細create payment / intent / refund
+        // Core write operations stay idempotent. Buyer-initiated refund creation
+        // is deliberately absent: refunds are requested through the order
+        // refund-request flow and submitted only after merchant approval.
         assert!(idempotent_post_routes.contains(&"payments.create"));
         assert!(idempotent_post_routes.contains(&"payments.intents.create"));
-        assert!(idempotent_post_routes.contains(&"refunds.create"));
+        assert!(
+            !manifest
+                .routes()
+                .iter()
+                .any(|route| route.operation_id == "refunds.create"),
+            "buyer-initiated refund creation must not be mounted"
+        );
     }
 
     #[test]

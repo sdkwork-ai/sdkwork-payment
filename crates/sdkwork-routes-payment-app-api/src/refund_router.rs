@@ -4,9 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{header, HeaderName, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::response::Response;
+use axum::routing::get;
 use axum::Router;
 use sdkwork_contract_service::CommerceServiceError;
 use sdkwork_iam_context_service::IamAppContext;
@@ -25,24 +24,12 @@ use sdkwork_payment_service::{
     CreateOwnerRefundCommand, RefundDetailQuery, RefundListPage, RefundListQuery, RefundView,
 };
 use sdkwork_utils_rust::OffsetListPageParams;
-use sdkwork_utils_rust::{SdkWorkProblemDetail, SdkWorkResultCode};
 use sdkwork_web_core::WebRequestContext;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use crate::api_response::{
-    map_service_error, not_found, resolve_trace_id, success_item, success_list, unauthorized,
-    validation,
-};
+use crate::api_response::{map_service_error, not_found, success_item, success_list, unauthorized, validation};
 use crate::subject::app_runtime_subject_from_extension;
-
-/// Buyer-initiated provider refunds are retired: the order module owns the refund
-/// request lifecycle and a merchant administrator must approve it before any
-/// provider submission. This shim keeps the path resolvable for old clients while
-/// failing closed with a problem document.
-const REFUND_MIGRATION_DETAIL: &str = "Buyer-initiated payment refunds moved to POST /app/v3/api/orders/refund_requests on the order gateway; a merchant administrator must approve the request before a provider refund is submitted.";
-const REFUND_SUCCESSOR_LINK: &str =
-    "https://docs.sdkwork.ai/migrations/buyer-refunds-to-order-refund-requests";
 
 pub type CommerceRefundFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, CommerceServiceError>> + Send + 'a>>;
@@ -391,60 +378,12 @@ pub fn app_refund_router_with_postgres_pool(
 
 pub fn build_app_refund_router(store: Arc<dyn CommerceRefundStore>) -> Router {
     Router::new()
-        .route(
-            "/app/v3/api/refunds",
-            post(create_refund_deprecated).get(list_refunds),
-        )
+        // Buyer-initiated refund creation is retired: refunds are requested
+        // through the order module's refund-request flow and approved by a
+        // merchant administrator. Only owner-scoped reads remain here.
+        .route("/app/v3/api/refunds", get(list_refunds))
         .route("/app/v3/api/refunds/{refundId}", get(retrieve_refund))
         .with_state(AppRefundState { store })
-}
-
-async fn create_refund_deprecated(
-    request_context: Option<Extension<WebRequestContext>>,
-) -> Response {
-    let ctx = request_ctx(&request_context);
-    let trace_id = resolve_trace_id(ctx);
-    let problem = SdkWorkProblemDetail::platform(
-        SdkWorkResultCode::Gone,
-        REFUND_MIGRATION_DETAIL,
-        trace_id.clone(),
-    );
-    attach_refund_deprecation_headers(problem_json_response(
-        StatusCode::GONE,
-        problem,
-        trace_id,
-    ))
-}
-
-fn problem_json_response(
-    status: StatusCode,
-    problem: SdkWorkProblemDetail,
-    trace_id: String,
-) -> Response {
-    let mut response = (status, axum::Json(problem)).into_response();
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/problem+json"),
-    );
-    if let Ok(value) = HeaderValue::from_str(&trace_id) {
-        response
-            .headers_mut()
-            .insert(HeaderName::from_static("x-sdkwork-trace-id"), value);
-    }
-    response
-}
-
-fn attach_refund_deprecation_headers(mut response: Response) -> Response {
-    let headers = response.headers_mut();
-    headers.insert(
-        HeaderName::from_static("deprecation"),
-        HeaderValue::from_static("true"),
-    );
-    let link_value = format!("<{REFUND_SUCCESSOR_LINK}>; rel=\"successor-version\"");
-    if let Ok(value) = HeaderValue::from_str(&link_value) {
-        headers.insert(header::LINK, value);
-    }
-    response
 }
 
 async fn list_refunds(
@@ -556,50 +495,5 @@ mod provider_submission_tests {
         assert!(refund_submission_retryable(&CommerceServiceError::storage(
             "provider response was not observed"
         )));
-    }
-}
-
-#[cfg(test)]
-mod refund_deprecation_tests {
-    use super::{
-        attach_refund_deprecation_headers, problem_json_response, REFUND_MIGRATION_DETAIL,
-        REFUND_SUCCESSOR_LINK,
-    };
-    use axum::http::{header, StatusCode};
-    use sdkwork_utils_rust::{SdkWorkProblemDetail, SdkWorkResultCode};
-
-    #[test]
-    fn buyer_refund_shim_fails_closed_with_a_migration_problem() {
-        let response = attach_refund_deprecation_headers(problem_json_response(
-            StatusCode::GONE,
-            SdkWorkProblemDetail::platform(
-                SdkWorkResultCode::Gone,
-                REFUND_MIGRATION_DETAIL,
-                "trace-test".to_owned(),
-            ),
-            "trace-test".to_owned(),
-        ));
-        assert_eq!(response.status(), StatusCode::GONE);
-        assert_eq!(
-            response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok()),
-            Some("application/problem+json"),
-        );
-        assert_eq!(
-            response
-                .headers()
-                .get("deprecation")
-                .and_then(|value| value.to_str().ok()),
-            Some("true"),
-        );
-        let link = response
-            .headers()
-            .get(header::LINK)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default();
-        assert!(link.contains("rel=\"successor-version\""));
-        assert!(link.contains(REFUND_SUCCESSOR_LINK));
     }
 }

@@ -39,7 +39,8 @@ Each admin package follows the same controller pattern: `createSdkWorkPagedListS
 
 ## API ownership
 
-- App API prefix: `/app/v3/api/payments`, `/app/v3/api/refunds`
+- App API prefix: `/app/v3/api/payments`, `/app/v3/api/refunds` (owner-scoped reads; refund
+  creation is requested through the Order refund-request flow and approved before submission)
 - Backend API prefix: `/backend/v3/api/payments`
 - Table prefix: `commerce_`
 
