@@ -66,3 +66,12 @@ tables:
   - name: commerce_payment_cashier_link
     lifecycle_status: active
     owner: sdkwork-payment
+  - name: commerce_payment_admin_audit_log
+    lifecycle_status: active
+    owner: sdkwork-payment
+  - name: commerce_payment_checkout_scene_policy
+    lifecycle_status: active
+    owner: sdkwork-payment
+  - name: commerce_payment_reconciliation_mismatch
+    lifecycle_status: active
+    owner: sdkwork-payment

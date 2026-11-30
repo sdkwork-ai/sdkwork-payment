@@ -61,6 +61,15 @@
       "lock": "lightweight",
       "lock_timeout": "2s",
       "statement_timeout": "30s"
+    },
+    "0014_payment_reconciliation_executor.up.sql": {
+      "engine": "postgres",
+      "reversible": "true",
+      "rollback": "down-migration (drop the mismatch table and the executor run columns)",
+      "transactional": "true",
+      "lock": "heavyweight",
+      "lock_timeout": "2s",
+      "statement_timeout": "30s"
     }
   }
 }
