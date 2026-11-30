@@ -8,6 +8,7 @@ pub fn payment_service_contract() -> CommerceServiceContract {
             "payments.intents.create",
             "payments.intents.attempts.create",
             "payments.providerAccounts.create",
+            "payments.reconciliationRuns.execute",
             "refunds.create",
         ],
         vec![
@@ -22,6 +23,7 @@ pub fn payment_service_contract() -> CommerceServiceContract {
             "payments.attempts.retrieve",
             "payments.webhookEvents.list",
             "payments.reconciliationRuns.list",
+            "payments.reconciliationRuns.retrieve",
             "refunds.list",
             "refunds.retrieve",
             "commerceReports.paymentReconciliation.retrieve",

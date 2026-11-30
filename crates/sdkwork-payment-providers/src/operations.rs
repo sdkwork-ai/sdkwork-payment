@@ -179,10 +179,18 @@ pub enum ProviderPaymentQueryState {
 /// `raw_status` keeps the provider's own vocabulary (PayPal `APPROVED`, WeChat
 /// `NOTPAY`, …) because some channels need it for channel-specific decisions —
 /// capturing an approved PayPal order is the only way its money ever moves.
+///
+/// `amount_minor` and `currency` carry the provider's own trade facts when the
+/// channel's query response reports them. They are never filled from the local
+/// attempt, so a reconciliation comparison cannot prove only local
+/// consistency. Channels whose response omits a fact leave it `None` (an
+/// Alipay trade query returns the amount but no currency).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderPaymentQuery {
     pub state: ProviderPaymentQueryState,
     pub raw_status: Option<String>,
+    pub amount_minor: Option<i64>,
+    pub currency: Option<String>,
 }
 
 /// Queries the PSP for the current payment-intent state. Returns `None` when
@@ -199,6 +207,8 @@ pub async fn query_provider_payment_intent(
         return Ok(Some(ProviderPaymentQuery {
             state: ProviderPaymentQueryState::Succeeded,
             raw_status: None,
+            amount_minor: None,
+            currency: None,
         }));
     }
     let adapter = registry.resolve(&provider_code).ok_or_else(|| {
@@ -226,10 +236,11 @@ pub async fn query_provider_payment_intent(
     match result {
         Ok(outcome) => {
             let raw_status = outcome.raw_status.clone();
-            Ok(Some(ProviderPaymentQuery {
-                state: provider_payment_query_state(&provider_code, raw_status.as_deref()),
+            Ok(Some(provider_payment_query(
+                &provider_code,
                 raw_status,
-            }))
+                &outcome.payload,
+            )))
         }
         Err(error) if payment_query_error_means_not_found(&provider_code, &error) => Ok(None),
         Err(error) => Err(error.into()),
@@ -332,6 +343,52 @@ fn provider_payment_query_state(
             _ => ProviderPaymentQueryState::Pending,
         },
         _ => ProviderPaymentQueryState::Pending,
+    }
+}
+
+/// Extracts provider trade facts from a payment-intent query response.
+///
+/// Each channel reports its trade differently: Stripe and WeChat Pay use
+/// smallest units, Alipay and PayPal use a major-unit decimal string; only
+/// Stripe, WeChat Pay, and PayPal echo the currency. A missing fact stays
+/// `None` so the reconciliation comparison skips it instead of inventing it.
+fn provider_payment_query(
+    provider_code: &str,
+    raw_status: Option<String>,
+    payload: &serde_json::Value,
+) -> ProviderPaymentQuery {
+    let amount = match provider_code {
+        "stripe" => payload.get("amount").and_then(serde_json::Value::as_i64),
+        "wechat_pay" => payload
+            .pointer("/amount/total")
+            .and_then(serde_json::Value::as_i64),
+        "alipay" => payload
+            .get("total_amount")
+            .and_then(serde_json::Value::as_str)
+            .and_then(major_decimal_to_minor),
+        "paypal" => payload
+            .pointer("/purchase_units/0/amount/value")
+            .and_then(serde_json::Value::as_str)
+            .and_then(major_decimal_to_minor),
+        _ => None,
+    };
+    let currency = match provider_code {
+        "stripe" => payload.get("currency").and_then(serde_json::Value::as_str),
+        "wechat_pay" => payload
+            .pointer("/amount/currency")
+            .and_then(serde_json::Value::as_str),
+        "paypal" => payload
+            .pointer("/purchase_units/0/amount/currency_code")
+            .and_then(serde_json::Value::as_str),
+        // Alipay's trade query carries no currency field; CNY is the only
+        // settled currency, but inferring it would fabricate a provider fact.
+        _ => None,
+    };
+    ProviderPaymentQuery {
+        state: provider_payment_query_state(provider_code, raw_status.as_deref()),
+        raw_status,
+        amount_minor: amount,
+        currency: normalized_provider_currency(currency),
     }
 }
 
@@ -456,14 +513,19 @@ fn provider_refund_query(
             .pointer("/amount/currency_code")
             .and_then(serde_json::Value::as_str),
         _ => None,
-    }
-    .map(|value| value.trim().to_ascii_uppercase())
-    .filter(|value| value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic()));
+    };
+    let currency = normalized_provider_currency(currency);
     ProviderRefundQuery {
         state: provider_refund_submission_state(provider_code, raw_status),
         amount_minor: amount,
         currency,
     }
+}
+
+fn normalized_provider_currency(value: Option<&str>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_ascii_uppercase())
+        .filter(|value| value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic()))
 }
 
 fn major_decimal_to_minor(value: &str) -> Option<i64> {
@@ -743,6 +805,69 @@ mod tests {
                 "{provider} must fail closed without provider currency"
             );
         }
+    }
+
+    #[test]
+    fn payment_query_keeps_provider_amount_and_currency_facts() {
+        for (provider, payload, amount, currency) in [
+            (
+                "stripe",
+                serde_json::json!({"amount": 1250, "currency": "usd", "status": "succeeded"}),
+                1250,
+                Some("USD"),
+            ),
+            (
+                "wechat_pay",
+                serde_json::json!({
+                    "trade_state": "SUCCESS",
+                    "amount": {"total": 1250, "currency": "cny"}
+                }),
+                1250,
+                Some("CNY"),
+            ),
+            (
+                "alipay",
+                serde_json::json!({"trade_status": "TRADE_SUCCESS", "total_amount": "12.50"}),
+                1250,
+                None,
+            ),
+            (
+                "paypal",
+                serde_json::json!({
+                    "status": "COMPLETED",
+                    "purchase_units": [
+                        {"amount": {"value": "12.50", "currency_code": "USD"}}
+                    ]
+                }),
+                1250,
+                Some("USD"),
+            ),
+        ] {
+            let raw_status = payload
+                .get("status")
+                .or_else(|| payload.get("trade_status"))
+                .or_else(|| payload.get("trade_state"))
+                .and_then(serde_json::Value::as_str);
+            let query = provider_payment_query(provider, raw_status.map(str::to_owned), &payload);
+            assert_eq!(
+                query.state,
+                ProviderPaymentQueryState::Succeeded,
+                "{provider}"
+            );
+            assert_eq!(query.amount_minor, Some(amount), "{provider}");
+            assert_eq!(query.currency.as_deref(), currency, "{provider}");
+        }
+    }
+
+    #[test]
+    fn payment_query_never_invents_missing_provider_facts() {
+        let query = provider_payment_query(
+            "alipay",
+            Some("WAIT_BUYER_PAY".to_owned()),
+            &serde_json::json!({"trade_status": "WAIT_BUYER_PAY"}),
+        );
+        assert_eq!(query.amount_minor, None);
+        assert_eq!(query.currency, None);
     }
 
     #[test]

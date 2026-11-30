@@ -16,3 +16,6 @@ name = "sdkwork_payment_service"
 [dependencies]
 sdkwork_contract_service.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

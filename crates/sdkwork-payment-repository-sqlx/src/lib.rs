@@ -22,6 +22,7 @@ pub mod postgres_refund_webhook_ingestion;
 pub mod postgres_webhook_ingestion;
 mod provider_account;
 mod provider_credential;
+pub mod reconciliation;
 mod shared;
 pub mod webhook_amount;
 mod webhook_event_payload;
@@ -112,6 +113,14 @@ pub use provider_credential::{
     ensure_development_provider_credentials_postgres, load_provider_credentials_postgres,
     rotate_provider_credentials_in_transaction, rotate_provider_credentials_postgres,
     ProviderCredentialSet, ProviderCredentialWrite,
+};
+pub use reconciliation::{
+    claim_reconciliation_run_postgres, fail_reconciliation_run_postgres,
+    finalize_reconciliation_run_postgres, list_reconciliation_mismatches_postgres,
+    load_reconciliation_attempt_page_postgres, load_reconciliation_run_postgres,
+    ClaimedReconciliationRun, PostgresReconciliationAttemptSource, ReconciliationClaimOutcome,
+    ReconciliationMismatchRecord, ReconciliationRunRecord, RECONCILIATION_MISMATCH_DETAIL_LIMIT,
+    RECONCILIATION_RUN_STALE_AFTER_SECONDS,
 };
 pub use sdkwork_payment_service::ConfirmOwnerOrderPaymentOutcome;
 pub use webhook_amount::{extract_notified_payment_amount, NotifiedWebhookAmount};

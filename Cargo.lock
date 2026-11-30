@@ -2545,6 +2545,7 @@ version = "0.1.0"
 dependencies = [
  "sdkwork-contract-service",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
