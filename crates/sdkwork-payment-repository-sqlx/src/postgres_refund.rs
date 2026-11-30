@@ -102,8 +102,15 @@ impl PostgresCommerceRefundStore {
         let paid_minor = money_to_minor_units(&paid_amount)?;
         let refund_minor = money_to_minor_units(&refund_amount)?;
         validate_refund_bounds(refund_minor, paid_minor)?;
-        let already_refunded_minor =
-            sum_refunded_amount_in_tx(&mut tx, &command, &paid_currency_code).await?;
+        let already_refunded_minor = sum_reserved_refund_amount_in_tx(
+            &mut tx,
+            &command.tenant_id,
+            command.organization_id.as_deref(),
+            &command.order_id,
+            &paid_currency_code,
+            None,
+        )
+        .await?;
         if refund_minor > paid_minor.saturating_sub(already_refunded_minor) {
             return Err(CommerceServiceError::conflict(
                 "refund amount exceeds remaining refundable amount",
@@ -453,9 +460,43 @@ impl PostgresCommerceRefundStore {
         };
         let current_status = string_cell(&row, "status");
         let order_id = string_cell(&row, "order_id");
+        let payment_attempt_id = string_cell(&row, "payment_attempt_id");
+        let refund_currency_code = string_cell(&row, "currency_code");
+        let refund_amount_minor = money_to_minor_units(&normalize_stored_money_amount(
+            &string_cell(&row, "amount"),
+        )?)?;
+        // Serialize the retry decision with refund creation and the other
+        // retries for this order. A failed refund no longer reserves capacity,
+        // so another refund may have consumed it before this retry lands; the
+        // submitted|failed -> processing transition must re-check the captured
+        // amount rather than trusting the original creation-time check.
+        lock_order_for_refund_capacity_in_tx(&mut tx, tenant_id, &order_id).await?;
         ensure_order_entitlement_refund_supported(&mut tx, tenant_id, organization_id, &order_id)
             .await?;
         crate::shared::ensure_refund_status_transition(Some(&current_status), "processing")?;
+        let captured_minor = load_captured_refund_amount_in_tx(
+            &mut tx,
+            tenant_id,
+            organization_id,
+            &order_id,
+            &payment_attempt_id,
+            &refund_currency_code,
+        )
+        .await?;
+        let other_reserved_minor = sum_reserved_refund_amount_in_tx(
+            &mut tx,
+            tenant_id,
+            organization_id,
+            &order_id,
+            &refund_currency_code,
+            Some(refund_id),
+        )
+        .await?;
+        if refund_amount_minor > captured_minor.saturating_sub(other_reserved_minor) {
+            return Err(CommerceServiceError::conflict(
+                "refund amount exceeds remaining refundable amount",
+            ));
+        }
         let result = sqlx::query(
             r#"
             UPDATE commerce_refund
@@ -590,14 +631,83 @@ async fn find_succeeded_payment_attempt_in_tx(
     }))
 }
 
-async fn sum_refunded_amount_in_tx(
+async fn lock_order_for_refund_capacity_in_tx(
     tx: &mut Transaction<'_, Postgres>,
-    command: &CreateOwnerRefundCommand,
+    tenant_id: &str,
+    order_id: &str,
+) -> Result<(), CommerceServiceError> {
+    // Mirrors the order lock taken by `create_owner_refund`, so a retry and a
+    // capacity-consuming creation cannot interleave their amount arithmetic.
+    sqlx::query(
+        r#"
+        SELECT id
+        FROM commerce_order
+        WHERE tenant_id = CAST($1 AS TEXT)
+          AND id = CAST($2 AS TEXT)
+        FOR UPDATE
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| store_error("failed to lock order for refund capacity", error))?;
+    Ok(())
+}
+
+async fn load_captured_refund_amount_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    organization_id: Option<&str>,
+    order_id: &str,
+    payment_attempt_id: &str,
     currency_code: &str,
+) -> Result<i64, CommerceServiceError> {
+    let row = sqlx::query(
+        r#"
+        SELECT CAST(amount AS BIGINT)::TEXT AS captured_amount
+        FROM commerce_payment_attempt
+        WHERE tenant_id = CAST($1 AS TEXT)
+          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+          AND order_id = CAST($3 AS TEXT)
+          AND id = CAST($4 AS TEXT)
+          AND currency_code = CAST($5 AS TEXT)
+          AND LOWER(COALESCE(status, '')) IN ('succeeded', 'success', 'paid')
+          AND deleted_at IS NULL
+        LIMIT 1
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(organization_id)
+    .bind(order_id)
+    .bind(payment_attempt_id)
+    .bind(currency_code)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| store_error("failed to load captured refund amount", error))?
+    .ok_or_else(|| {
+        CommerceServiceError::conflict(
+            "refund payment attempt is not a captured payment in the refund currency",
+        )
+    })?;
+    let captured_amount: String = row
+        .try_get("captured_amount")
+        .map_err(|error| store_error("failed to read captured refund amount", error))?;
+    money_to_minor_units(&captured_amount)
+}
+
+async fn sum_reserved_refund_amount_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    organization_id: Option<&str>,
+    order_id: &str,
+    currency_code: &str,
+    exclude_refund_id: Option<&str>,
 ) -> Result<i64, CommerceServiceError> {
     // Money columns store minor-unit integers in NUMERIC(18,2), so the SUM
     // happens in SQL over BIGINT casts and only the final total crosses back
-    // to Rust — one row instead of one row per refund.
+    // to Rust — one row instead of one row per refund. `exclude_refund_id`
+    // lets a retry measure the capacity consumed by *other* refunds only.
     let row = sqlx::query(
         r#"
         SELECT COALESCE(SUM(CAST(amount AS BIGINT)), 0)::TEXT AS reserved_total
@@ -606,14 +716,16 @@ async fn sum_refunded_amount_in_tx(
           AND order_id = CAST($2 AS TEXT)
           AND ((organization_id = CAST($3 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
           AND currency_code = CAST($4 AS TEXT)
+          AND ($5::text IS NULL OR id <> CAST($5 AS TEXT))
           AND LOWER(COALESCE(status, '')) IN ('submitted', 'processing', 'succeeded')
           AND deleted_at IS NULL
         "#,
     )
-    .bind(&command.tenant_id)
-    .bind(&command.order_id)
-    .bind(command.organization_id.as_deref())
+    .bind(tenant_id)
+    .bind(order_id)
+    .bind(organization_id)
     .bind(currency_code)
+    .bind(exclude_refund_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| store_error("failed to sum refunded amount", error))?;
