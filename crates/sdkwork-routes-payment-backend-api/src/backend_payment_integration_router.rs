@@ -1073,12 +1073,15 @@ struct SandboxTriggerResult {
 ///   confirmed with Stripe.js);
 /// - the local sandbox (`sandbox_test`) and the legacy `wechat_pay` alias that
 ///   the WeChat adapter maps onto Native.
-const TEST_PAYMENT_METHOD_KEYS: [&str; 17] = [
+const TEST_PAYMENT_METHOD_KEYS: [&str; 18] = [
     "wechat_native",
     "wechat_pay",
     "wechat_jsapi",
     "wechat_h5",
     "wechat_app",
+    // `alipay` is the legacy alias of `alipay_qr` (the adapter maps it onto
+    // `alipay.trade.precreate`); it stays testable for pre-existing method rows.
+    "alipay",
     "alipay_qr",
     "alipay_wap",
     "alipay_pc",
