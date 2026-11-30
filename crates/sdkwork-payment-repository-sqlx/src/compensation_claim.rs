@@ -2,7 +2,9 @@
 //!
 //! The payment compensation worker scans attempts stuck in pending/processing
 //! and refunds stuck in submitted/processing, queries the PSP, and re-enters
-//! the notify processing framework with a synthetic event.
+//! the notify processing framework with a synthetic event. It also re-enters
+//! settlement for terminal payment attempts and refunds whose owning order has
+//! not recorded the corresponding success.
 //!
 //! Claim guarantees, stated honestly:
 //! - The scan runs in a real transaction with `FOR UPDATE SKIP LOCKED`, so
@@ -86,8 +88,18 @@ pub async fn list_due_compensation_tenants_postgres(
             UNION
             SELECT r.tenant_id
             FROM commerce_refund r
-            WHERE r.status IN ('submitted', 'processing')
-              AND EXTRACT(EPOCH FROM r.created_at) <= $1
+            LEFT JOIN commerce_order o
+              ON o.id = r.order_id
+             AND o.tenant_id = r.tenant_id
+             AND o.organization_id = r.organization_id
+            WHERE (
+                r.status IN ('submitted', 'processing')
+                OR (r.status = 'succeeded' AND COALESCE(o.refund_status, '') <> 'refunded')
+            )
+              AND EXTRACT(EPOCH FROM CASE
+                    WHEN r.status = 'succeeded' THEN r.updated_at
+                    ELSE r.created_at
+                  END) <= $1
               AND r.deleted_at IS NULL
         ) due
         ORDER BY tenant_id
@@ -270,10 +282,92 @@ pub async fn claim_succeeded_unsettled_payment_attempts_postgres(
     Ok(claimed)
 }
 
+/// Claims refunds that the payment side already settled (`status = 'succeeded'`)
+/// while the owning order has not recorded the refund terminal state.
+///
+/// The succeeded refund is the durable provider-money fact. No PSP query or
+/// provider submission is repeated; the synthetic succeeded event only re-enters
+/// the notify pipeline so order settlement, entitlement guards, and audit run
+/// again. Rows are locked `FOR UPDATE SKIP LOCKED` without a status flip and
+/// remain claimable until the order reaches `refunded`.
+pub async fn claim_succeeded_unsettled_refunds_postgres(
+    pool: &Pool<Postgres>,
+    tenant_id: &str,
+    organization_id: Option<&str>,
+    limit: i64,
+    now_seconds: i64,
+    min_age_seconds: i64,
+) -> Result<Vec<ClaimedRefund>, CommerceServiceError> {
+    let min_age = now_seconds - min_age_seconds;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| store_error("failed to begin settled refund claim", error))?;
+    let rows = sqlx::query(
+        r#"
+        SELECT r.id, r.tenant_id, r.organization_id, r.order_id, pa.provider_code, r.refund_no,
+               r.payment_attempt_id, r.status,
+               CAST(COALESCE(r.amount, 0) AS BIGINT)::TEXT AS amount,
+               r.currency_code, r.request_no, r.idempotency_key, r.refund_reason_code
+        FROM commerce_refund r
+        JOIN commerce_payment_attempt pa
+          ON pa.id = r.payment_attempt_id
+         AND pa.tenant_id = r.tenant_id
+         AND pa.organization_id = r.organization_id
+        JOIN commerce_order o
+          ON o.id = r.order_id
+         AND o.tenant_id = r.tenant_id
+         AND o.organization_id = r.organization_id
+        WHERE r.tenant_id = CAST($1 AS TEXT)
+          AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $2 IS NULL))
+          AND r.status = 'succeeded'
+          AND r.deleted_at IS NULL
+          AND COALESCE(o.refund_status, '') <> 'refunded'
+          AND EXTRACT(EPOCH FROM r.updated_at) <= $3
+        ORDER BY r.updated_at ASC, r.id ASC
+        LIMIT $4
+        FOR UPDATE OF r SKIP LOCKED
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(organization_id)
+    .bind(min_age)
+    .bind(limit)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| {
+        store_error("failed to claim settled unsettled refunds", error)
+    })?;
+    let claimed = rows
+        .iter()
+        .map(|row| ClaimedRefund {
+            id: string_cell(row, "id"),
+            tenant_id: string_cell(row, "tenant_id"),
+            organization_id: optional_string_cell(row, "organization_id"),
+            order_id: string_cell(row, "order_id"),
+            provider_code: string_cell(row, "provider_code"),
+            refund_no: string_cell(row, "refund_no"),
+            payment_attempt_id: string_cell(row, "payment_attempt_id"),
+            status: string_cell(row, "status"),
+            amount: string_cell(row, "amount"),
+            currency_code: string_cell(row, "currency_code"),
+            request_no: string_cell(row, "request_no"),
+            idempotency_key: string_cell(row, "idempotency_key"),
+            reason_code: optional_string_cell(row, "refund_reason_code"),
+        })
+        .collect::<Vec<_>>();
+    tx.commit()
+        .await
+        .map_err(|error| store_error("failed to commit settled refund claim", error))?;
+    Ok(claimed)
+}
+
 /// Claims due refunds: status submitted/processing, created at least
 /// `min_age_seconds` ago. Locked `FOR UPDATE SKIP LOCKED` inside one
 /// transaction; `submitted` claims flip to `processing` before commit so
-/// later sweeps skip them while the PSP submission is retried.
+/// later sweeps skip them while the PSP submission is retried. Submitted
+/// entitlement refunds are not claimed because no revoke operation exists;
+/// already-processing rows remain queryable to reconcile a prior submission.
 pub async fn claim_due_refunds_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
@@ -300,6 +394,29 @@ pub async fn claim_due_refunds_postgres(
           AND r.status IN ('submitted', 'processing')
           AND EXTRACT(EPOCH FROM r.created_at) <= $3
           AND r.deleted_at IS NULL
+          AND (
+              LOWER(r.status) = 'processing'
+              OR NOT EXISTS (
+                  SELECT 1
+                  FROM commerce_order o
+                  LEFT JOIN commerce_order_item oi
+                    ON oi.tenant_id = o.tenant_id AND oi.organization_id = o.organization_id
+                   AND oi.order_id = o.id
+                  LEFT JOIN commerce_payment_attempt pa
+                    ON pa.tenant_id = o.tenant_id AND pa.organization_id = o.organization_id
+                   AND pa.order_id = o.id
+                  WHERE o.tenant_id = r.tenant_id
+                    AND o.organization_id = r.organization_id
+                    AND o.id = r.order_id
+                    AND (
+                        o.subject IN ('membership', 'subscription')
+                        OR LOWER(NULLIF(COALESCE(NULLIF(pa.callback_payload::text, ''), '{}')::jsonb ->> 'targetAsset', '')) = 'subscription'
+                        OR LOWER(NULLIF(COALESCE(NULLIF(pa.callback_payload::text, ''), '{}')::jsonb ->> 'assetCode', '')) = 'subscription'
+                        OR LOWER(NULLIF(COALESCE(NULLIF(oi.sku_snapshot_json::text, ''), '{}')::jsonb ->> 'targetAsset', '')) = 'subscription'
+                        OR LOWER(NULLIF(COALESCE(NULLIF(oi.sku_snapshot_json::text, ''), '{}')::jsonb ->> 'assetCode', '')) = 'subscription'
+                    )
+              )
+          )
         ORDER BY r.created_at ASC, r.id ASC
         LIMIT $4
         FOR UPDATE OF r SKIP LOCKED

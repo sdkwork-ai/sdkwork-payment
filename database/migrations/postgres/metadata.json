@@ -13,6 +13,36 @@
       "lock_timeout": "2s",
       "statement_timeout": "30s",
       "correctionReason": "The applied historical header stores raw SQL in rollback; the recorded strategy is down-migration because the paired down migration drops the three indexes."
+    },
+    "0009_payment_attempt_provider_trade_unique.up.sql": {
+      "engine": "postgres",
+      "reversible": "true",
+      "rollback": "down-migration (drop the provider trade unique index)",
+      "transactional": "false",
+      "lock": "heavyweight",
+      "lock_timeout": "2s",
+      "statement_timeout": "30s",
+      "correctionReason": "The historical migration has no metadata header or explicit transaction; the sidecar records its actual non-transactional index build and paired down migration."
+    },
+    "0010_payment_admin_audit_log.up.sql": {
+      "engine": "postgres",
+      "reversible": "true",
+      "rollback": "down-migration (drop the append-only audit table and indexes)",
+      "transactional": "false",
+      "lock": "lightweight",
+      "lock_timeout": "2s",
+      "statement_timeout": "30s",
+      "correctionReason": "The historical migration has no metadata header or explicit transaction; the sidecar records its actual non-transactional DDL and paired down migration."
+    },
+    "0011_payment_checkout_scene_policy.up.sql": {
+      "engine": "postgres",
+      "reversible": "true",
+      "rollback": "down-migration (drop the checkout scene policy table and indexes)",
+      "transactional": "false",
+      "lock": "lightweight",
+      "lock_timeout": "2s",
+      "statement_timeout": "30s",
+      "correctionReason": "The historical migration has no metadata header or explicit transaction; the sidecar records its actual non-transactional DDL and paired down migration."
     }
   }
 }

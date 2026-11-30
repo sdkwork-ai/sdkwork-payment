@@ -53,7 +53,8 @@ pub use checkout_scene_policy::{
 };
 pub use compensation_claim::{
     claim_due_payment_attempts_postgres, claim_due_refunds_postgres,
-    claim_succeeded_unsettled_payment_attempts_postgres, list_due_compensation_tenants_postgres,
+    claim_succeeded_unsettled_payment_attempts_postgres,
+    claim_succeeded_unsettled_refunds_postgres, list_due_compensation_tenants_postgres,
     load_claim_attempt_provider_context_postgres, ClaimAttemptProviderContext,
     ClaimedPaymentAttempt, ClaimedRefund,
 };

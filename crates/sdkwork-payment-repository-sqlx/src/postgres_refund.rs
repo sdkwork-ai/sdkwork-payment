@@ -35,11 +35,6 @@ impl PostgresCommerceRefundStore {
         &self,
         command: CreateOwnerRefundCommand,
     ) -> Result<RefundView, CommerceServiceError> {
-        if let Some(existing) = self.find_refund_by_idempotency(&command).await? {
-            ensure_refund_idempotency_replay_matches(&command, &existing)?;
-            return Ok(existing);
-        }
-
         let mut tx = self
             .pool()
             .begin()
@@ -76,6 +71,20 @@ impl PostgresCommerceRefundStore {
             return Err(CommerceServiceError::conflict(
                 "order is not eligible for refund",
             ));
+        }
+        ensure_order_entitlement_refund_supported(
+            &mut tx,
+            &command.tenant_id,
+            command.organization_id.as_deref(),
+            &command.order_id,
+        )
+        .await?;
+        if let Some(existing) = find_refund_by_idempotency_in_tx(&mut tx, &command).await? {
+            ensure_refund_idempotency_replay_matches(&command, &existing)?;
+            tx.commit().await.map_err(|error| {
+                store_error("failed to commit refund idempotency replay", error)
+            })?;
+            return Ok(existing);
         }
 
         let payment_attempt = find_succeeded_payment_attempt_in_tx(&mut tx, &command)
@@ -443,6 +452,9 @@ impl PostgresCommerceRefundStore {
             return Err(CommerceServiceError::not_found("refund was not found"));
         };
         let current_status = string_cell(&row, "status");
+        let order_id = string_cell(&row, "order_id");
+        ensure_order_entitlement_refund_supported(&mut tx, tenant_id, organization_id, &order_id)
+            .await?;
         crate::shared::ensure_refund_status_transition(Some(&current_status), "processing")?;
         let result = sqlx::query(
             r#"
@@ -495,48 +507,48 @@ impl PostgresCommerceRefundStore {
             view
         })
     }
+}
 
-    async fn find_refund_by_idempotency(
-        &self,
-        command: &CreateOwnerRefundCommand,
-    ) -> Result<Option<RefundView>, CommerceServiceError> {
-        let row = sqlx::query(
-            r#"
-            SELECT r.id AS id, r.refund_no, r.order_id, r.payment_attempt_id,
-                   CAST(r.amount AS BIGINT)::TEXT AS amount, r.currency_code, r.status,
-                   r.refund_reason_code, r.requested_by_type, r.requested_by
-            FROM commerce_refund r
-            INNER JOIN commerce_order o
-                ON o.tenant_id = r.tenant_id
-               AND o.id = r.order_id
-            WHERE r.tenant_id = CAST($1 AS TEXT)
-              AND r.order_id = CAST($2 AS TEXT)
-              AND r.idempotency_key = CAST($3 AS TEXT)
-              AND ((r.organization_id = CAST($4 AS TEXT)) OR (r.organization_id = '0' AND $4 IS NULL))
-              AND o.owner_user_id = CAST($5 AS TEXT)
-              AND r.deleted_at IS NULL
-            LIMIT 1
-           "#,
-        )
-        .bind(&command.tenant_id)
-        .bind(&command.order_id)
-        .bind(&command.idempotency_key)
-        .bind(command.organization_id.as_deref())
-        .bind(&command.owner_user_id)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|error| store_error("failed to load refund idempotency replay", error))?;
-
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        ensure_refund_requester_idempotency_replay_matches(
-            command,
-            &string_cell(&row, "requested_by_type"),
-            &string_cell(&row, "requested_by"),
-        )?;
-        map_refund_row(row).map(Some)
+async fn ensure_order_entitlement_refund_supported(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    organization_id: Option<&str>,
+    order_id: &str,
+) -> Result<(), CommerceServiceError> {
+    let requires_entitlement_reversal = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT COALESCE(BOOL_OR(
+            o.subject IN ('membership', 'subscription')
+            OR LOWER(NULLIF(COALESCE(NULLIF(pa.callback_payload::text, ''), '{}')::jsonb ->> 'targetAsset', '')) = 'subscription'
+            OR LOWER(NULLIF(COALESCE(NULLIF(pa.callback_payload::text, ''), '{}')::jsonb ->> 'assetCode', '')) = 'subscription'
+            OR LOWER(NULLIF(COALESCE(NULLIF(oi.sku_snapshot_json::text, ''), '{}')::jsonb ->> 'targetAsset', '')) = 'subscription'
+            OR LOWER(NULLIF(COALESCE(NULLIF(oi.sku_snapshot_json::text, ''), '{}')::jsonb ->> 'assetCode', '')) = 'subscription'
+        ), FALSE)
+        FROM commerce_order o
+        LEFT JOIN commerce_order_item oi
+          ON oi.tenant_id = o.tenant_id AND oi.organization_id = o.organization_id
+         AND oi.order_id = o.id
+        LEFT JOIN commerce_payment_attempt pa
+          ON pa.tenant_id = o.tenant_id AND pa.organization_id = o.organization_id
+         AND pa.order_id = o.id
+        WHERE o.tenant_id = CAST($1 AS TEXT)
+          AND ((o.organization_id = CAST($2 AS TEXT)) OR (o.organization_id = '0' AND $2 IS NULL))
+          AND o.id = CAST($3 AS TEXT)
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(organization_id)
+    .bind(order_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| store_error("failed to validate refund entitlement reversal", error))?
+    .unwrap_or(false);
+    if requires_entitlement_reversal {
+        return Err(CommerceServiceError::unsupported_capability(
+            "membership and subscription refunds require an owning entitlement revoke/compensation operation",
+        ));
     }
+    Ok(())
 }
 
 async fn find_succeeded_payment_attempt_in_tx(
@@ -615,10 +627,14 @@ async fn sum_refunded_amount_in_tx(
             "refunded amount sum is not a minor-unit integer",
         ));
     }
-    let parsed: i64 = digits.parse().map_err(|_| {
-        CommerceServiceError::validation("refunded amount sum overflows i64")
-    })?;
-    Ok(if reserved_total.trim().starts_with('-') { -parsed } else { parsed })
+    let parsed: i64 = digits
+        .parse()
+        .map_err(|_| CommerceServiceError::validation("refunded amount sum overflows i64"))?;
+    Ok(if reserved_total.trim().starts_with('-') {
+        -parsed
+    } else {
+        parsed
+    })
 }
 
 async fn find_refund_by_idempotency_in_tx(
