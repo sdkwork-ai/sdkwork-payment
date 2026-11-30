@@ -1,5 +1,9 @@
 use crate::owner_order_checkout::provider_account_binding;
 use crate::payment_attempt_context::load_payment_attempt_provider_context_postgres;
+use crate::payment_event::{
+    insert_payment_event, PaymentEvent, PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+    PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED,
+};
 use crate::provider_account::{
     ensure_provider_account_matches, load_active_provider_account_postgres,
     load_provider_account_for_existing_payment_postgres,
@@ -11,7 +15,7 @@ use sdkwork_payment_providers::{
     ProviderCredentialBundle,
 };
 use sdkwork_payment_service::CancelOrderPaymentsCommand;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ActiveAttemptIdentity {
     attempt_id: String,
@@ -222,7 +226,7 @@ async fn close_attempts_postgres(
             context.provider_transaction_id.as_deref(),
         )
         .await?;
-        mark_attempt_canceled_postgres(pool, tenant_id, &attempt).await?;
+        mark_attempt_canceled_postgres(pool, tenant_id, owner_user_id, &attempt).await?;
     }
     Ok(())
 }
@@ -274,6 +278,7 @@ async fn registry_for_existing_attempt_postgres(
 async fn mark_attempt_canceled_postgres(
     pool: &PgPool,
     tenant_id: &str,
+    owner_user_id: &str,
     attempt: &ActiveAttemptIdentity,
 ) -> Result<(), CommerceServiceError> {
     let now = current_timestamp_string();
@@ -281,6 +286,27 @@ async fn mark_attempt_canceled_postgres(
         .begin()
         .await
         .map_err(|error| store_error("failed to begin payment attempt close transaction", error))?;
+    let persisted_row = sqlx::query(
+        r#"
+        SELECT status, provider_code, provider_transaction_id, out_trade_no,
+               CAST(amount AS BIGINT)::TEXT AS amount, currency_code
+        FROM commerce_payment_attempt
+        WHERE tenant_id = CAST($1 AS TEXT)
+          AND id = CAST($2 AS TEXT)
+          AND organization_id = CAST($3 AS TEXT)
+          AND deleted_at IS NULL
+        FOR UPDATE
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(&attempt.attempt_id)
+    .bind(&attempt.organization_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| store_error("failed to lock payment attempt for close", error))?
+    .ok_or_else(|| {
+        CommerceServiceError::storage("payment attempt disappeared while it was being closed")
+    })?;
     let attempt_update = sqlx::query(
         r#"
         UPDATE commerce_payment_attempt
@@ -301,19 +327,44 @@ async fn mark_attempt_canceled_postgres(
     .await
     .map_err(|error| store_error("failed to close payment attempt", error))?;
     let persisted_status = if attempt_update.rows_affected() == 0 {
-        sqlx::query_scalar::<_, String>(
-            "SELECT status FROM commerce_payment_attempt WHERE tenant_id = CAST($1 AS TEXT) AND id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT) AND deleted_at IS NULL",
-        )
-        .bind(tenant_id)
-        .bind(&attempt.attempt_id)
-        .bind(&attempt.organization_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| store_error("failed to verify closed payment attempt", error))?
+        Some(string_cell(&persisted_row, "status"))
     } else {
         None
     };
     ensure_attempt_close_persisted(attempt_update.rows_affected(), persisted_status.as_deref())?;
+    if attempt_update.rows_affected() == 1 {
+        let from_status = string_cell(&persisted_row, "status");
+        let provider_code = string_cell(&persisted_row, "provider_code");
+        let provider_transaction_id =
+            optional_string_cell(&persisted_row, "provider_transaction_id");
+        let out_trade_no = string_cell(&persisted_row, "out_trade_no");
+        let amount = string_cell(&persisted_row, "amount");
+        let currency_code = string_cell(&persisted_row, "currency_code");
+        insert_payment_event(
+            &mut tx,
+            &PaymentEvent {
+                tenant_id,
+                organization_id: Some(attempt.organization_id.as_str()),
+                payment_intent_id: &attempt.payment_intent_id,
+                payment_attempt_id: Some(&attempt.attempt_id),
+                refund_id: None,
+                event_type: PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED,
+                from_status: Some(&from_status),
+                to_status: CommercePaymentStatus::Canceled.as_str(),
+                provider_code: Some(&provider_code),
+                provider_transaction_id: provider_transaction_id.as_deref(),
+                out_trade_no: Some(&out_trade_no),
+                amount: &amount,
+                currency_code: &currency_code,
+                source: PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+                actor_id: Some(owner_user_id),
+                payload: serde_json::json!({
+                    "scope": "provider_close",
+                }),
+            },
+        )
+        .await?;
+    }
     sqlx::query(
         r#"
         UPDATE commerce_payment_intent pi
@@ -373,3 +424,6 @@ fn ensure_attempt_close_persisted(
     }
 }
 
+fn optional_string_cell(row: &sqlx::postgres::PgRow, column: &str) -> Option<String> {
+    row.try_get::<Option<String>, _>(column).ok().flatten()
+}

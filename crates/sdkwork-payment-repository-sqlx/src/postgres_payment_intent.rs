@@ -15,7 +15,8 @@ use crate::order_reference::{
 use crate::payment_channel::select_payment_channel_postgres;
 use crate::payment_event::{
     insert_payment_event, PaymentEvent, PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
-    PAYMENT_EVENT_TYPE_ATTEMPT_CREATED, PAYMENT_EVENT_TYPE_INTENT_CREATED,
+    PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED, PAYMENT_EVENT_TYPE_ATTEMPT_CREATED,
+    PAYMENT_EVENT_TYPE_INTENT_CREATED,
 };
 use crate::shared::{
     ensure_payment_attempt_idempotency_replay_matches,
@@ -305,7 +306,26 @@ impl PostgresCommercePaymentIntentStore {
             ));
         }
 
-        sqlx::query(
+        let attempt_rows = sqlx::query(
+            r#"
+            SELECT id, payment_intent_id, status, provider_code, provider_transaction_id,
+                   out_trade_no, CAST(amount AS BIGINT)::TEXT AS amount, currency_code
+            FROM commerce_payment_attempt
+            WHERE tenant_id = CAST($1 AS TEXT)
+              AND owner_user_id = CAST($2 AS TEXT)
+              AND payment_intent_id = CAST($3 AS TEXT)
+              AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
+            ORDER BY id
+            FOR UPDATE
+            "#,
+        )
+        .bind(&command.tenant_id)
+        .bind(&command.owner_user_id)
+        .bind(&command.payment_intent_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|error| store_error("failed to lock payment attempts for cancel", error))?;
+        let attempt_update = sqlx::query(
             r#"
             UPDATE commerce_payment_attempt
             SET status = $1, updated_at = $2::timestamptz
@@ -323,6 +343,76 @@ impl PostgresCommercePaymentIntentStore {
         .execute(&mut *tx)
         .await
         .map_err(|error| store_error("failed to cancel payment attempts", error))?;
+        if attempt_update.rows_affected() as usize != attempt_rows.len() {
+            return Err(CommerceServiceError::storage(
+                "payment attempt cancellation did not match the locked attempt set",
+            ));
+        }
+        for attempt_row in &attempt_rows {
+            let attempt_id = string_cell(attempt_row, "id");
+            let from_status = string_cell(attempt_row, "status");
+            let attempt_amount = string_cell(attempt_row, "amount");
+            let attempt_currency_code = string_cell(attempt_row, "currency_code");
+            let provider_code = string_cell(attempt_row, "provider_code");
+            let provider_transaction_id =
+                optional_string_cell(attempt_row, "provider_transaction_id");
+            let out_trade_no = string_cell(attempt_row, "out_trade_no");
+            insert_payment_event(
+                &mut tx,
+                &PaymentEvent {
+                    tenant_id: &command.tenant_id,
+                    organization_id: command.organization_id.as_deref(),
+                    payment_intent_id: &command.payment_intent_id,
+                    payment_attempt_id: Some(&attempt_id),
+                    refund_id: None,
+                    event_type: PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED,
+                    from_status: Some(&from_status),
+                    to_status: canceled,
+                    provider_code: Some(&provider_code),
+                    provider_transaction_id: provider_transaction_id.as_deref(),
+                    out_trade_no: Some(&out_trade_no),
+                    amount: &attempt_amount,
+                    currency_code: &attempt_currency_code,
+                    source: PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+                    actor_id: Some(&command.owner_user_id),
+                    payload: serde_json::json!({
+                        "orderId": intent.order_id,
+                        "scope": "intent_cancel",
+                    }),
+                },
+            )
+            .await?;
+        }
+        if attempt_rows.is_empty() {
+            // An intent may be canceled before any attempt exists. Record the
+            // intent-level cancellation with a null attempt id so the timeline
+            // still explains why the intent moved.
+            insert_payment_event(
+                &mut tx,
+                &PaymentEvent {
+                    tenant_id: &command.tenant_id,
+                    organization_id: command.organization_id.as_deref(),
+                    payment_intent_id: &command.payment_intent_id,
+                    payment_attempt_id: None,
+                    refund_id: None,
+                    event_type: PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED,
+                    from_status: Some(&intent.status),
+                    to_status: canceled,
+                    provider_code: Some(&intent.provider_code),
+                    provider_transaction_id: None,
+                    out_trade_no: None,
+                    amount: intent.amount.as_str(),
+                    currency_code: &intent.currency_code,
+                    source: PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+                    actor_id: Some(&command.owner_user_id),
+                    payload: serde_json::json!({
+                        "orderId": intent.order_id,
+                        "scope": "intent_cancel",
+                    }),
+                },
+            )
+            .await?;
+        }
         tx.commit().await.map_err(|error| {
             store_error("failed to commit payment intent cancellation", error)
         })?;

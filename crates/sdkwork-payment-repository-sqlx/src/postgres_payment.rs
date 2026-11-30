@@ -1,3 +1,7 @@
+use crate::payment_event::{
+    insert_payment_event, PaymentEvent, PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+    PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED,
+};
 use crate::shared::current_timestamp_string;
 use sdkwork_contract_service::{CommerceMoney, CommercePaymentStatus, CommerceServiceError};
 use sdkwork_payment_service::{
@@ -362,6 +366,24 @@ WHERE o.tenant_id = CAST($1 AS TEXT)
             store_error("failed to begin close payment record transaction", error)
         })?;
 
+        let attempt_row = sqlx::query(
+            r#"
+            SELECT id, organization_id, payment_intent_id, status, provider_code, provider_transaction_id,
+                   out_trade_no, CAST(amount AS BIGINT)::TEXT AS amount, currency_code
+            FROM commerce_payment_attempt
+            WHERE tenant_id = CAST($1 AS TEXT)
+              AND owner_user_id = CAST($2 AS TEXT)
+              AND id = CAST($3 AS TEXT)
+              AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
+            FOR UPDATE
+            "#,
+        )
+        .bind(&command.tenant_id)
+        .bind(&command.owner_user_id)
+        .bind(&command.payment_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| store_error("failed to lock payment attempt for close", error))?;
         let attempt = sqlx::query(CLOSE_PAYMENT_ATTEMPT)
             .bind(CommercePaymentStatus::Canceled.as_str())
             .bind(&now)
@@ -373,6 +395,44 @@ WHERE o.tenant_id = CAST($1 AS TEXT)
             .map_err(|error| store_error("failed to close payment attempt", error))?;
 
         if attempt.rows_affected() > 0 {
+            let Some(attempt_row) = attempt_row.as_ref() else {
+                return Err(CommerceServiceError::storage(
+                    "payment attempt close updated a row that was not locked",
+                ));
+            };
+            let organization_id = optional_string_cell(attempt_row, "organization_id");
+            let from_status = string_cell(attempt_row, "status");
+            let payment_intent_id = string_cell(attempt_row, "payment_intent_id");
+            let provider_code = string_cell(attempt_row, "provider_code");
+            let provider_transaction_id =
+                optional_string_cell(attempt_row, "provider_transaction_id");
+            let out_trade_no = string_cell(attempt_row, "out_trade_no");
+            let amount = string_cell(attempt_row, "amount");
+            let currency_code = string_cell(attempt_row, "currency_code");
+            insert_payment_event(
+                &mut tx,
+                &PaymentEvent {
+                    tenant_id: &command.tenant_id,
+                    organization_id: organization_id.as_deref(),
+                    payment_intent_id: &payment_intent_id,
+                    payment_attempt_id: Some(&command.payment_id),
+                    refund_id: None,
+                    event_type: PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED,
+                    from_status: Some(&from_status),
+                    to_status: CommercePaymentStatus::Canceled.as_str(),
+                    provider_code: Some(&provider_code),
+                    provider_transaction_id: provider_transaction_id.as_deref(),
+                    out_trade_no: Some(&out_trade_no),
+                    amount: &amount,
+                    currency_code: &currency_code,
+                    source: PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+                    actor_id: Some(&command.owner_user_id),
+                    payload: serde_json::json!({
+                        "scope": "close_payment_record",
+                    }),
+                },
+            )
+            .await?;
             sqlx::query(CLOSE_PARENT_PAYMENT_INTENT)
                 .bind(CommercePaymentStatus::Canceled.as_str())
                 .bind(&now)
@@ -389,6 +449,24 @@ WHERE o.tenant_id = CAST($1 AS TEXT)
             return Ok(());
         }
 
+        let intent_row = sqlx::query(
+            r#"
+            SELECT id, organization_id, status, provider_code,
+                   CAST(amount AS BIGINT)::TEXT AS amount, currency_code
+            FROM commerce_payment_intent
+            WHERE tenant_id = CAST($1 AS TEXT)
+              AND owner_user_id = CAST($2 AS TEXT)
+              AND id = CAST($3 AS TEXT)
+              AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
+            FOR UPDATE
+            "#,
+        )
+        .bind(&command.tenant_id)
+        .bind(&command.owner_user_id)
+        .bind(&command.payment_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| store_error("failed to lock payment intent for close", error))?;
         let intent = sqlx::query(CLOSE_PAYMENT_INTENT)
             .bind(CommercePaymentStatus::Canceled.as_str())
             .bind(&now)
@@ -404,6 +482,40 @@ WHERE o.tenant_id = CAST($1 AS TEXT)
                 "payment record is not closable or was not found",
             ));
         }
+        let Some(intent_row) = intent_row.as_ref() else {
+            return Err(CommerceServiceError::storage(
+                "payment intent close updated a row that was not locked",
+            ));
+        };
+        let organization_id = optional_string_cell(intent_row, "organization_id");
+        let from_status = string_cell(intent_row, "status");
+        let provider_code = string_cell(intent_row, "provider_code");
+        let amount = string_cell(intent_row, "amount");
+        let currency_code = string_cell(intent_row, "currency_code");
+        insert_payment_event(
+            &mut tx,
+            &PaymentEvent {
+                tenant_id: &command.tenant_id,
+                organization_id: organization_id.as_deref(),
+                payment_intent_id: &command.payment_id,
+                payment_attempt_id: None,
+                refund_id: None,
+                event_type: PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED,
+                from_status: Some(&from_status),
+                to_status: CommercePaymentStatus::Canceled.as_str(),
+                provider_code: Some(&provider_code),
+                provider_transaction_id: None,
+                out_trade_no: None,
+                amount: &amount,
+                currency_code: &currency_code,
+                source: PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+                actor_id: Some(&command.owner_user_id),
+                payload: serde_json::json!({
+                    "scope": "close_payment_record_intent_only",
+                }),
+            },
+        )
+        .await?;
 
         tx.commit().await.map_err(|error| {
             store_error("failed to commit close payment record transaction", error)

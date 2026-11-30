@@ -306,4 +306,61 @@ mod tests {
         let over_limit = "x".repeat(PAYMENT_EVENT_PAYLOAD_MAX_BYTES + 1);
         assert!(validate_payment_event_payload_size(&over_limit).is_err());
     }
+
+    #[test]
+    fn local_cancel_and_close_paths_write_attempt_canceled_events() {
+        for (source, signature) in [
+            (
+                include_str!("postgres_payment_intent.rs"),
+                "pub async fn cancel_owner_payment_intent",
+            ),
+            (
+                include_str!("postgres_owner_order_payment.rs"),
+                "pub async fn cancel_order_payments",
+            ),
+            (
+                include_str!("owner_order_provider_close.rs"),
+                "async fn mark_attempt_canceled_postgres",
+            ),
+            (
+                include_str!("postgres_payment.rs"),
+                "pub async fn close_payment_record",
+            ),
+        ] {
+            let body = function_body(source, signature);
+            assert!(
+                body.contains("insert_payment_event("),
+                "{signature} must write its lifecycle event inside the status transaction"
+            );
+            assert!(
+                body.contains("&mut tx"),
+                "{signature} must write the event through the mutation transaction"
+            );
+            assert!(
+                body.contains("PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED"),
+                "{signature} must record an attempt_canceled event"
+            );
+        }
+    }
+
+    fn function_body<'a>(source: &'a str, signature: &str) -> &'a str {
+        let start = source
+            .find(signature)
+            .unwrap_or_else(|| panic!("missing function {signature}"));
+        let open = start + source[start..].find('{').expect("function body");
+        let mut depth = 0usize;
+        for (offset, character) in source[open..].char_indices() {
+            match character {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &source[open..=open + offset];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unterminated function body for {signature}");
+    }
 }

@@ -11,8 +11,9 @@ use crate::owner_payment_params::owner_order_payment_params;
 use crate::payment_channel::select_payment_channel_postgres;
 use crate::payment_event::{
     insert_payment_event, PaymentEvent, PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
-    PAYMENT_EVENT_SOURCE_SYSTEM, PAYMENT_EVENT_TYPE_ATTEMPT_CREATED,
-    PAYMENT_EVENT_TYPE_ATTEMPT_SUCCEEDED, PAYMENT_EVENT_TYPE_INTENT_CREATED,
+    PAYMENT_EVENT_SOURCE_SYSTEM, PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED,
+    PAYMENT_EVENT_TYPE_ATTEMPT_CREATED, PAYMENT_EVENT_TYPE_ATTEMPT_SUCCEEDED,
+    PAYMENT_EVENT_TYPE_INTENT_CREATED,
 };
 use crate::shared::{
     current_timestamp_string, ensure_confirmation_intent_update,
@@ -129,15 +130,17 @@ impl PostgresCommerceOwnerOrderPaymentStore {
             ));
         }
 
-        sqlx::query(
+        let intent_rows = sqlx::query(
             r#"
-            SELECT id
+            SELECT id, provider_code, CAST(amount AS BIGINT)::TEXT AS amount,
+                   currency_code, status
             FROM commerce_payment_intent
             WHERE tenant_id = CAST($1 AS TEXT)
               AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
               AND owner_user_id = CAST($4 AS TEXT)
               AND order_id = CAST($5 AS TEXT)
               AND deleted_at IS NULL
+              AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
             ORDER BY id
             FOR UPDATE
             "#,
@@ -151,15 +154,17 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         .await
         .map_err(|error| store_error("failed to lock owner payment intents", error))?;
 
-        sqlx::query(
+        let attempt_rows = sqlx::query(
             r#"
-            SELECT id
+            SELECT id, payment_intent_id, status, provider_code, provider_transaction_id,
+                   out_trade_no, CAST(amount AS BIGINT)::TEXT AS amount, currency_code
             FROM commerce_payment_attempt
             WHERE tenant_id = CAST($1 AS TEXT)
               AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
               AND owner_user_id = CAST($4 AS TEXT)
               AND order_id = CAST($5 AS TEXT)
               AND deleted_at IS NULL
+              AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
             ORDER BY id
             FOR UPDATE
             "#,
@@ -196,7 +201,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         .await
         .map_err(|error| store_error("failed to close order payment intents", error))?;
 
-        sqlx::query(
+        let attempt_update = sqlx::query(
             r#"
             UPDATE commerce_payment_attempt
             SET status = $1, updated_at = $2::timestamptz
@@ -218,6 +223,86 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         .execute(&mut *tx)
         .await
         .map_err(|error| store_error("failed to close order payment attempts", error))?;
+        if affected_intent.rows_affected() as usize != intent_rows.len()
+            || attempt_update.rows_affected() as usize != attempt_rows.len()
+        {
+            return Err(CommerceServiceError::storage(
+                "order payment cancellation did not match the locked intent/attempt sets",
+            ));
+        }
+        let mut intents_with_events = std::collections::BTreeSet::new();
+        for attempt_row in &attempt_rows {
+            let attempt_id = string_cell(attempt_row, "id");
+            let payment_intent_id = string_cell(attempt_row, "payment_intent_id");
+            let from_status = string_cell(attempt_row, "status");
+            let provider_code = string_cell(attempt_row, "provider_code");
+            let provider_transaction_id =
+                optional_string_cell(attempt_row, "provider_transaction_id");
+            let out_trade_no = string_cell(attempt_row, "out_trade_no");
+            let amount = string_cell(attempt_row, "amount");
+            let currency_code = string_cell(attempt_row, "currency_code");
+            intents_with_events.insert(payment_intent_id.clone());
+            insert_payment_event(
+                &mut tx,
+                &PaymentEvent {
+                    tenant_id: &command.tenant_id,
+                    organization_id: command.organization_id.as_deref(),
+                    payment_intent_id: &payment_intent_id,
+                    payment_attempt_id: Some(&attempt_id),
+                    refund_id: None,
+                    event_type: PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED,
+                    from_status: Some(&from_status),
+                    to_status: CommercePaymentStatus::Canceled.as_str(),
+                    provider_code: Some(&provider_code),
+                    provider_transaction_id: provider_transaction_id.as_deref(),
+                    out_trade_no: Some(&out_trade_no),
+                    amount: &amount,
+                    currency_code: &currency_code,
+                    source: PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+                    actor_id: Some(&command.owner_user_id),
+                    payload: serde_json::json!({
+                        "orderId": command.order_id,
+                        "scope": "order_cancel",
+                    }),
+                },
+            )
+            .await?;
+        }
+        for intent_row in &intent_rows {
+            let payment_intent_id = string_cell(intent_row, "id");
+            if intents_with_events.contains(&payment_intent_id) {
+                continue;
+            }
+            let from_status = string_cell(intent_row, "status");
+            let provider_code = string_cell(intent_row, "provider_code");
+            let amount = string_cell(intent_row, "amount");
+            let currency_code = string_cell(intent_row, "currency_code");
+            insert_payment_event(
+                &mut tx,
+                &PaymentEvent {
+                    tenant_id: &command.tenant_id,
+                    organization_id: command.organization_id.as_deref(),
+                    payment_intent_id: &payment_intent_id,
+                    payment_attempt_id: None,
+                    refund_id: None,
+                    event_type: PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED,
+                    from_status: Some(&from_status),
+                    to_status: CommercePaymentStatus::Canceled.as_str(),
+                    provider_code: Some(&provider_code),
+                    provider_transaction_id: None,
+                    out_trade_no: None,
+                    amount: &amount,
+                    currency_code: &currency_code,
+                    source: PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+                    actor_id: Some(&command.owner_user_id),
+                    payload: serde_json::json!({
+                        "orderId": command.order_id,
+                        "scope": "order_cancel_intent_only",
+                    }),
+                },
+            )
+            .await?;
+        }
 
         tx.commit().await.map_err(|error| {
             store_error(
