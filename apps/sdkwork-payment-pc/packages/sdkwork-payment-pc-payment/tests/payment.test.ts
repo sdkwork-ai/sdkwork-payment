@@ -1,4 +1,4 @@
-﻿import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   type CreatePaymentWorkspaceManifestOptions,
   createPaymentRouteIntent,
@@ -54,32 +54,32 @@ describe("sdkwork-payment-pc-payment headless helpers", () => {
   it("summarizes payment collections into reusable operational digests", () => {
     const summary = summarizeSdkworkPayments([
       {
-        amountCny: 199,
+        amountMinor: 199,
         id: "PAY-1",
         status: "default",
       },
       {
-        amountCny: 299,
+        amountMinor: 299,
         id: "PAY-2",
         status: "pending",
       },
       {
-        amountCny: 399,
+        amountMinor: 399,
         id: "PAY-3",
         status: "success",
       },
       {
-        amountCny: 99,
+        amountMinor: 99,
         id: "PAY-4",
         status: "failed",
       },
       {
-        amountCny: 49,
+        amountMinor: 49,
         id: "PAY-5",
         status: "timeout",
       },
       {
-        amountCny: 29,
+        amountMinor: 29,
         id: "PAY-6",
         status: "closed",
       },
@@ -91,7 +91,7 @@ describe("sdkwork-payment-pc-payment headless helpers", () => {
       failedCount: 1,
       successfulPayments: 1,
       timedOutPayments: 1,
-      totalAmountCny: 1074,
+      totalAmountMinor: 1074,
       totalCount: 6,
     });
   });

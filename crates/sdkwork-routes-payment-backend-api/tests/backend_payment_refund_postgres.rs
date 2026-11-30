@@ -89,7 +89,7 @@ async fn refund_pool(label: &str) -> Option<PgPool> {
             order_id TEXT NOT NULL,
             channel_id TEXT,
             provider_code TEXT NOT NULL DEFAULT '',
-            amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            amount BIGINT NOT NULL DEFAULT 0,
             currency_code TEXT NOT NULL DEFAULT 'CNY',
             status TEXT NOT NULL DEFAULT 'pending',
             deleted_at TIMESTAMPTZ NULL,
@@ -103,7 +103,7 @@ async fn refund_pool(label: &str) -> Option<PgPool> {
             refund_no TEXT NOT NULL,
             order_id TEXT NOT NULL,
             payment_attempt_id TEXT NOT NULL,
-            amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            amount BIGINT NOT NULL DEFAULT 0,
             currency_code TEXT NOT NULL DEFAULT 'CNY',
             status TEXT NOT NULL DEFAULT 'pending',
             refund_reason_code TEXT,
@@ -121,10 +121,10 @@ async fn refund_pool(label: &str) -> Option<PgPool> {
         VALUES ('ch-1', '100001', 'CH1', 'acct-1', 'wechat');
         INSERT INTO commerce_payment_attempt
             (id, tenant_id, payment_intent_id, order_id, channel_id, provider_code, amount, status)
-        VALUES ('pa-1', '100001', 'pi-1', 'o-1', 'ch-1', 'wechat', 100.00, 'succeeded');
+        VALUES ('pa-1', '100001', 'pi-1', 'o-1', 'ch-1', 'wechat', 10000, 'succeeded');
         INSERT INTO commerce_refund
             (id, tenant_id, refund_no, order_id, payment_attempt_id, amount, status)
-        VALUES ('r-1', '100001', 'RF1', 'o-1', 'pa-1', 100.00, 'succeeded');
+        VALUES ('r-1', '100001', 'RF1', 'o-1', 'pa-1', 10000, 'succeeded');
         "#
         .to_string(),
     ))

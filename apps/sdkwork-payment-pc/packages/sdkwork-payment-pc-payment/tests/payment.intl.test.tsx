@@ -1,4 +1,4 @@
-﻿import { render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { SdkworkThemeProvider } from "@sdkwork/ui-pc-react/theme";
 import {
@@ -17,7 +17,7 @@ function createPaymentDashboard() {
       failedCount: 0,
       successfulPayments: 1,
       timedOutPayments: 0,
-      totalAmountCny: 699,
+      totalAmountMinor: 699,
       totalCount: 2,
     },
     methods: [
@@ -39,7 +39,7 @@ function createPaymentDashboard() {
     ],
     records: [
       {
-        amountCny: 699,
+        amountMinor: 699,
         canClose: false,
         canReconcile: true,
         canRefreshStatus: true,
@@ -74,7 +74,7 @@ function createEmptyDashboard() {
       failedCount: 0,
       successfulPayments: 0,
       timedOutPayments: 0,
-      totalAmountCny: 0,
+      totalAmountMinor: 0,
       totalCount: 0,
     },
     methods: [],
@@ -170,7 +170,7 @@ describe("sdkwork-payment-pc-payment intl", () => {
             failedCount: 1,
             successfulPayments: 3,
             timedOutPayments: 0,
-            totalAmountCny: 999,
+            totalAmountMinor: 999,
             totalCount: 7,
           }}
           statistics={{
@@ -200,7 +200,7 @@ describe("sdkwork-payment-pc-payment intl", () => {
               failedCount: 1,
               successfulPayments: 3,
               timedOutPayments: 0,
-              totalAmountCny: 999,
+              totalAmountMinor: 999,
               totalCount: 7,
             }}
             statistics={{

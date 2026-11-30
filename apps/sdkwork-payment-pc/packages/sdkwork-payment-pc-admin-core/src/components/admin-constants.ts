@@ -7,7 +7,7 @@
  * `REPLAY_MAX_RETRIES` definitions across the 4 admin capability packages.
  */
 
-import { formatMoney } from "@sdkwork/utils/money";
+import { formatMoneyMinorUnits } from "@sdkwork/utils/money";
 
 export const ADMIN_PROVIDER_CODES = ["stripe", "alipay", "wechat_pay", "paypal", "sandbox"] as const;
 export type AdminProviderCode = (typeof ADMIN_PROVIDER_CODES)[number];
@@ -119,13 +119,14 @@ export function formatAdminTimestamp(value: string | undefined | null): string {
 }
 
 /**
- * Format a monetary amount with currency symbol, mirroring industry PSP
- * displays (Stripe Dashboard amount column, Adyen Customer Area balance).
+ * Format an integer minor-unit payment amount with its currency symbol,
+ * mirroring industry PSP displays (Stripe Dashboard amount column, Adyen
+ * Customer Area balance).
  *
- * Payment amounts are typically strings matching `^[0-9]+(\.[0-9]{1,2})?$`
- * per OpenAPI; this helper parses to a number and applies the shared
- * `formatMoney` (symbol mode). Falls back to a plain number + currency code
- * suffix when the ISO 4217 code is unknown.
+ * Payment APIs transmit money as integer minor units (`API_SPEC.md` §13.2), so
+ * this helper formats through the minor-unit path: `699` fen renders `¥6.99`,
+ * never `¥699.00`. A non-integer input is a unit bug, not a display problem, so
+ * it is surfaced verbatim instead of being rescaled by 100.
  *
  * Returns "—" for falsy or invalid amounts.
  */
@@ -136,15 +137,15 @@ export function formatAdminAmount(
   if (amount === undefined || amount === null || amount === "") {
     return "—";
   }
-  const numeric = typeof amount === "number" ? amount : Number(amount);
-  if (!Number.isFinite(numeric)) {
+  const minor = typeof amount === "number" ? amount : Number(amount);
+  if (!Number.isSafeInteger(minor)) {
     return String(amount);
   }
   const code = currencyCode ?? undefined;
   if (!code) {
-    return `${numeric.toFixed(2)} `.trim();
+    return String(minor);
   }
-  return formatMoney(numeric, { currency: code, mode: "symbol" }) ?? `${numeric.toFixed(2)} ${code}`.trim();
+  return formatMoneyMinorUnits(minor, code, "en-US", "symbol") ?? `${minor} ${code}`.trim();
 }
 
 /**

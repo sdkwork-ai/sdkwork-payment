@@ -4773,7 +4773,7 @@
           "payments"
         ],
         "summary": "Create a test payment (dev config).",
-        "description": "Dev config: creates a 0.01 (one-cent) test payment against a QR-capable or web-cashier payment method (wechat_native, alipay_qr — scan-to-pay QR; alipay_wap, alipay_pc — web cashier redirect; stripe_* — client-secret card collection) without requiring an existing order. The method must be active. The backend creates an internal test order and drives the provider checkout, returning the scan-to-pay QR code URL, the web cashier redirect URL/form, or the Stripe client secret. Combine with dev.sandboxTrigger to simulate a success callback in development/sandbox environments.",
+        "description": "Dev config: creates a one-cent test payment against a QR-capable or web-cashier payment method (wechat_native, alipay_qr — scan-to-pay QR; alipay_wap, alipay_pc — web cashier redirect; stripe_* — client-secret card collection) without requiring an existing order. The method must be active. The request amount is an integer minor-unit amount (1 = one cent) and defaults to 1. The backend creates an internal test order and drives the provider checkout, returning the scan-to-pay QR code URL, the web cashier redirect URL/form, or the Stripe client secret. Combine with dev.sandboxTrigger to simulate a success callback in development/sandbox environments.",
         "operationId": "dev.testPayments",
         "parameters": [
           {
@@ -6237,7 +6237,7 @@
           "amount": {
             "type": "string",
             "description": "Payment amount as an integer in the currency's smallest unit (minor units, e.g. cents).",
-            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+            "pattern": "^[0-9]+$"
           },
           "currencyCode": {
             "type": "string"
@@ -6384,7 +6384,7 @@
           "amount": {
             "type": "string",
             "description": "Payment amount as an integer in the currency's smallest unit (minor units, e.g. cents).",
-            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+            "pattern": "^[0-9]+$"
           },
           "currencyCode": {
             "type": "string"
@@ -7898,11 +7898,11 @@
           },
           "amountMin": {
             "type": "string",
-            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+            "pattern": "^[0-9]+$"
           },
           "amountMax": {
             "type": "string",
-            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+            "pattern": "^[0-9]+$"
           },
           "userSegment": {
             "type": "string"
@@ -8522,7 +8522,7 @@
           "amount": {
             "type": "string",
             "description": "Attempt amount as an integer in the currency's smallest unit (minor units, e.g. cents).",
-            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+            "pattern": "^[0-9]+$"
           },
           "currencyCode": {
             "type": "string"
@@ -8964,7 +8964,7 @@
           },
           "totalDifferenceAmount": {
             "type": "string",
-            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+            "pattern": "^[0-9]+$"
           },
           "currencyCode": {
             "type": "string"
@@ -9168,12 +9168,12 @@
           },
           "localAmount": {
             "type": "string",
-            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+            "pattern": "^[0-9]+$"
           },
           "providerAmount": {
             "type": "string",
             "nullable": true,
-            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+            "pattern": "^[0-9]+$"
           },
           "currencyCode": {
             "type": "string"
@@ -9220,6 +9220,7 @@
           },
           "amount": {
             "type": "string",
+            "description": "Amount copied verbatim into the synthetic provider notification payload: a provider wire value, not a payment API minor-unit amount (Alipay/PayPal report major-unit decimals here).",
             "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
           },
           "currencyCode": {
@@ -9506,8 +9507,8 @@
           },
           "amount": {
             "type": "string",
-            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$",
-            "description": "Refund amount; defaults to the full captured test amount"
+            "pattern": "^[0-9]+$",
+            "description": "Refund amount in integer minor units (1 = one cent); defaults to the full captured test amount"
           },
           "reasonCode": {
             "type": "string",
@@ -9744,9 +9745,9 @@
           },
           "amount": {
             "type": "string",
-            "pattern": "^[0-9]+(\\.[0-9]{1,2})?$",
-            "default": "0.01",
-            "description": "Test amount (defaults to 0.01)"
+            "pattern": "^[0-9]+$",
+            "default": "1",
+            "description": "Test amount in integer minor units (1 = one cent; defaults to 1)"
           },
           "currencyCode": {
             "type": "string",

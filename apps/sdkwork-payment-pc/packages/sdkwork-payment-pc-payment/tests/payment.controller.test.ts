@@ -1,4 +1,4 @@
-﻿import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createSdkworkPaymentController,
   type CreateSdkworkPaymentControllerOptions,
@@ -15,7 +15,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
         failedCount: 0,
         successfulPayments: 1,
         timedOutPayments: 0,
-        totalAmountCny: 998,
+        totalAmountMinor: 998,
         totalCount: 2,
       },
       methods: [
@@ -52,7 +52,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
       ],
       records: [
         {
-          amountCny: 699,
+          amountMinor: 699,
           createdAt: "2026-04-03T10:05:00.000Z",
           id: "1001",
           orderId: "ORDER-9",
@@ -64,7 +64,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
           statusLabel: "Pending",
         },
         {
-          amountCny: 299,
+          amountMinor: 299,
           createdAt: "2026-04-02T09:00:00.000Z",
           id: "1000",
           orderId: "ORDER-8",
@@ -93,12 +93,12 @@ describe("sdkwork-payment-pc-payment controller", () => {
         failedCount: 0,
         successfulPayments: 2,
         timedOutPayments: 0,
-        totalAmountCny: 1697,
+        totalAmountMinor: 1697,
         totalCount: 3,
       },
       records: [
         {
-          amountCny: 699,
+          amountMinor: 699,
           createdAt: "2026-04-03T10:10:00.000Z",
           id: "1002",
           orderId: "ORDER-11",
@@ -121,7 +121,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
       },
     };
     const createdPayment = {
-      amountCny: 699,
+      amountMinor: 699,
       createdAt: "2026-04-03T10:10:00.000Z",
       id: "1002",
       needQuery: true,
@@ -144,7 +144,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
       remark: "Scan to pay",
     };
     const statusAfterRefresh = {
-      amountCny: 699,
+      amountMinor: 699,
       createdAt: "2026-04-03T10:10:00.000Z",
       id: "1002",
       orderId: "ORDER-11",
@@ -160,7 +160,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
     const relatedPayments = [
       statusAfterRefresh,
       {
-        amountCny: 699,
+        amountMinor: 699,
         createdAt: "2026-04-03T10:00:00.000Z",
         id: "1001",
         orderId: "ORDER-11",
@@ -191,7 +191,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
           failedCount: 0,
           successfulPayments: 0,
           timedOutPayments: 0,
-          totalAmountCny: 0,
+          totalAmountMinor: 0,
           totalCount: 0,
         },
         methods: [],
@@ -280,7 +280,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
             failedCount: 0,
             successfulPayments: 0,
             timedOutPayments: 0,
-            totalAmountCny: 0,
+            totalAmountMinor: 0,
             totalCount: 0,
           },
           methods: [],
@@ -318,7 +318,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
             failedCount: 0,
             successfulPayments: 0,
             timedOutPayments: 0,
-            totalAmountCny: 0,
+            totalAmountMinor: 0,
             totalCount: 1,
           },
           methods: [],
@@ -340,7 +340,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
             failedCount: 0,
             successfulPayments: 0,
             timedOutPayments: 0,
-            totalAmountCny: 0,
+            totalAmountMinor: 0,
             totalCount: 0,
           },
           methods: [],
@@ -378,7 +378,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
             failedCount: 0,
             successfulPayments: 0,
             timedOutPayments: 0,
-            totalAmountCny: 699,
+            totalAmountMinor: 699,
             totalCount: 1,
           },
           methods: [
@@ -409,7 +409,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
           },
         },
         detail: {
-          amountCny: 699,
+          amountMinor: 699,
           canClose: true,
           canReconcile: true,
           canRefreshStatus: true,
@@ -449,7 +449,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
             failedCount: 0,
             successfulPayments: 0,
             timedOutPayments: 0,
-            totalAmountCny: 699,
+            totalAmountMinor: 699,
             totalCount: 1,
           },
           methods: [
@@ -487,7 +487,7 @@ describe("sdkwork-payment-pc-payment controller", () => {
             failedCount: 0,
             successfulPayments: 0,
             timedOutPayments: 0,
-            totalAmountCny: 0,
+            totalAmountMinor: 0,
             totalCount: 0,
           },
           methods: [],

@@ -35,7 +35,7 @@ export function SdkworkPaymentDetailDrawer({
   const state = useSdkworkPaymentControllerState(controller);
   const {
     copy,
-    formatCurrencyCny,
+    formatCurrencyMinor,
     formatPaymentSummary,
     formatPollingText,
     formatProductType,
@@ -180,7 +180,7 @@ export function SdkworkPaymentDetailDrawer({
       ) : (
         <>
           <DetailDrawerMetrics columns={3}>
-            <DetailDrawerMetric label={copy.detail.amountMetricLabel} value={formatCurrencyCny(detail.amountCny)} />
+            <DetailDrawerMetric label={copy.detail.amountMetricLabel} value={formatCurrencyMinor(detail.amountMinor)} />
             <DetailDrawerMetric
               label={copy.detail.statusMetricLabel}
               tone={resolveSdkworkPaymentStatusTone(detail.status)}
@@ -284,7 +284,7 @@ export function SdkworkPaymentDetailDrawer({
                     </div>
                     <div className="text-right">
                       <div className="text-sm font-semibold text-[var(--sdk-color-text-primary)]">
-                        {formatCurrencyCny(payment.amountCny)}
+                        {formatCurrencyMinor(payment.amountMinor)}
                       </div>
                       <div className="mt-1 text-xs uppercase tracking-[0.14em] text-[var(--sdk-color-text-muted)]">
                         {formatStatus(payment.status)}

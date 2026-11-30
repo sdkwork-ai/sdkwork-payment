@@ -1,4 +1,4 @@
-﻿import {
+import {
   createSdkworkAppCapabilityManifest,
   type CreateSdkworkAppCapabilityManifestOptions,
   type SdkworkAppCapabilityManifest,
@@ -49,7 +49,7 @@ export interface SdkworkPaymentMethod {
 }
 
 export interface SdkworkPaymentSummary {
-  amountCny: number | null;
+  amountMinor: number | null;
   canClose: boolean;
   canReconcile: boolean;
   canRefreshStatus: boolean;
@@ -114,7 +114,7 @@ export interface CreatePaymentRouteIntentOptions {
 }
 
 export interface SdkworkPaymentSummaryDigestInput {
-  amountCny?: number | null;
+  amountMinor?: number | null;
   id: string;
   status: SdkworkPaymentStatus;
 }
@@ -125,7 +125,7 @@ export interface SdkworkPaymentStatusDigest {
   failedCount: number;
   successfulPayments: number;
   timedOutPayments: number;
-  totalAmountCny: number;
+  totalAmountMinor: number;
   totalCount: number;
 }
 
@@ -148,7 +148,7 @@ export function summarizeSdkworkPayments(
   return payments.reduce<SdkworkPaymentStatusDigest>(
     (summary, payment) => {
       summary.totalCount += 1;
-      summary.totalAmountCny += toSafeNumber(payment.amountCny);
+      summary.totalAmountMinor += toSafeNumber(payment.amountMinor);
 
       if (payment.status === "default" || payment.status === "pending") {
         summary.actionablePayments += 1;
@@ -178,7 +178,7 @@ export function summarizeSdkworkPayments(
       failedCount: 0,
       successfulPayments: 0,
       timedOutPayments: 0,
-      totalAmountCny: 0,
+      totalAmountMinor: 0,
       totalCount: 0,
     },
   );

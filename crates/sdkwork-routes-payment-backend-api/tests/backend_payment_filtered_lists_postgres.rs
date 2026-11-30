@@ -115,8 +115,8 @@ async fn list_route_rules_returns_rows_from_the_production_route() {
             country_code TEXT,
             currency_code TEXT,
             client_platform TEXT,
-            amount_min NUMERIC,
-            amount_max NUMERIC,
+            amount_min BIGINT,
+            amount_max BIGINT,
             user_segment TEXT,
             risk_level TEXT,
             channel_id TEXT NOT NULL,
@@ -165,7 +165,7 @@ async fn list_attempts_returns_rows_from_the_production_route() {
             attempt_no TEXT,
             provider_code TEXT NOT NULL DEFAULT '',
             channel_id TEXT,
-            amount NUMERIC NOT NULL DEFAULT 0,
+            amount BIGINT NOT NULL DEFAULT 0,
             currency_code TEXT NOT NULL DEFAULT 'CNY',
             status TEXT NOT NULL DEFAULT 'pending',
             provider_transaction_id TEXT,
@@ -175,7 +175,7 @@ async fn list_attempts_returns_rows_from_the_production_route() {
         INSERT INTO commerce_payment_attempt
             (id, tenant_id, organization_id, payment_intent_id, attempt_no, provider_code,
              channel_id, amount, status, provider_transaction_id)
-        VALUES ('pa-1', '100001', '0', 'pi-1', '1', 'wechat', 'ch-1', 100.00, 'succeeded', 'tx-1');
+        VALUES ('pa-1', '100001', '0', 'pi-1', '1', 'wechat', 'ch-1', 10000, 'succeeded', 'tx-1');
         "#
         .to_string(),
     ))
@@ -264,7 +264,7 @@ async fn list_reconciliation_runs_returns_rows_from_the_production_route() {
             matched_count INTEGER NOT NULL DEFAULT 0,
             mismatched_count INTEGER NOT NULL DEFAULT 0,
             unmatched_count INTEGER NOT NULL DEFAULT 0,
-            total_difference_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            total_difference_amount BIGINT NOT NULL DEFAULT 0,
             currency_code TEXT NOT NULL DEFAULT 'CNY',
             started_at TIMESTAMPTZ,
             finished_at TIMESTAMPTZ,

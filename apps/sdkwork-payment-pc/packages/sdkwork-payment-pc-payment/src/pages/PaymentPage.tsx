@@ -93,7 +93,7 @@ function SdkworkPaymentPageContent({
   const state = useSdkworkPaymentControllerState(controller);
   const {
     copy,
-    formatCurrencyCny,
+    formatCurrencyMinor,
     formatPaginationSummary,
     formatRecommendedProductType,
     formatStatus,
@@ -356,7 +356,7 @@ function SdkworkPaymentPageContent({
                   <div className="flex flex-wrap items-center gap-4">
                     <div className="text-right">
                       <div className="font-semibold text-[var(--sdk-color-text-primary)]">
-                        {formatCurrencyCny(record.amountCny)}
+                        {formatCurrencyMinor(record.amountMinor)}
                       </div>
                       <div className="mt-1 text-xs uppercase tracking-[0.16em] text-[var(--sdk-color-text-muted)]">
                         {record.paymentProvider || copy.common.emptyValue}

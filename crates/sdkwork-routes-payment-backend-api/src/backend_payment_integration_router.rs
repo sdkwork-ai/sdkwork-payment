@@ -1130,6 +1130,8 @@ const TEST_PAYMENT_ORDER_TTL_MINUTES: i64 = 15;
 /// must not create large real PSP orders even for operators — defense in
 /// depth behind the `commerce.payments.dev.test_payments` permission.
 const TEST_PAYMENT_AMOUNT_MAX_MINOR_UNITS: i64 = 10_000;
+/// Default one-cent test amount, in integer minor units (`1` = ¥0.01).
+const TEST_PAYMENT_DEFAULT_AMOUNT_MINOR_UNITS: i64 = 1;
 
 struct TestPaymentMethodRecord {
     method_key: String,
@@ -1203,20 +1205,26 @@ async fn create_test_payment(
         Ok(value) => value,
         Err(response) => return response,
     };
-    let amount = normalized(body.amount).unwrap_or_else(|| "0.01".to_owned());
-    if !is_money_amount(&amount) {
-        return validation(ctx, "amount must match ^[0-9]+(\\.[0-9]{1,2})?$");
-    }
-    match decimal_amount_minor_units(&amount) {
+    // The test amount is an integer minor-unit amount (`"1"` = one cent), the
+    // same wire unit every payment API uses. A decimal point is not an amount:
+    // accepting `"0.01"` would silently rescale the charge 100x.
+    let amount_minor = match normalized(body.amount)
+        .as_deref()
+        .map(parse_minor_units)
+        .unwrap_or(Some(TEST_PAYMENT_DEFAULT_AMOUNT_MINOR_UNITS))
+    {
         Some(minor) if minor > TEST_PAYMENT_AMOUNT_MAX_MINOR_UNITS => {
             return validation(
                 ctx,
-                "amount must not exceed 10000 minor units (100.00); the one-cent test payment is a small-amount verification only",
+                "amount must not exceed 10000 minor units (100.00 major units); the one-cent test payment is a small-amount verification only",
             );
         }
-        Some(_) => {}
-        None => return validation(ctx, "amount overflows the supported range"),
-    }
+        Some(minor) => minor,
+        None => return validation(
+            ctx,
+            "amount must be a non-negative integer minor-unit amount (for example 1 for one cent)",
+        ),
+    };
     let currency_code = normalized(body.currency_code).unwrap_or_else(|| "CNY".to_owned());
     if currency_code.len() != 3 {
         return validation(ctx, "currencyCode must be a 3-letter ISO currency code");
@@ -1294,7 +1302,7 @@ async fn create_test_payment(
         &subject,
         &order_id,
         &order_no,
-        &amount,
+        amount_minor,
         &currency_code,
         &now,
         &order_expires_at,
@@ -1400,12 +1408,7 @@ async fn create_test_payment(
             out_trade_no: attempt.out_trade_no,
             method_key: attempt.payment_method.clone(),
             provider_code: attempt.provider_code.clone(),
-            amount: attempt
-                .amount
-                .as_str()
-                .parse::<i64>()
-                .map(minor_units_to_decimal_string)
-                .unwrap_or_else(|_| attempt.amount.as_str().to_owned()),
+            amount: attempt.amount.as_str().to_owned(),
             currency_code,
             status: attempt.status,
             qr_code_url,
@@ -1920,7 +1923,8 @@ struct TestAttemptForCheck {
     organization_id: Option<String>,
     owner_user_id: String,
     order_id: String,
-    /// Captured amount in major units (`0.01`), used as the refund cap.
+    /// Captured amount in integer minor units (`1` = one cent), used as the
+    /// refund cap.
     amount: Option<String>,
     /// Attempt currency, passed to the refund command.
     currency_code: Option<String>,
@@ -2411,7 +2415,8 @@ async fn load_testable_channel_catalog(
 #[serde(rename_all = "camelCase")]
 struct TestPaymentRefundBody {
     payment_intent_id: String,
-    /// Refund amount; defaults to the full test amount (one cent).
+    /// Refund amount in integer minor units (`1` = one cent); defaults to the
+    /// full test amount (one cent).
     amount: Option<String>,
     reason_code: Option<String>,
 }
@@ -2456,15 +2461,17 @@ async fn refund_test_payment(
         Ok(value) => value,
         Err(response) => return response,
     };
-    let refund_amount = match normalized(body.amount.clone()) {
-        Some(amount) => {
-            if !is_money_amount(&amount) {
-                return validation(ctx, "amount must match ^[0-9]+(\\.[0-9]{1,2})?$");
-            }
-            Some(amount)
-        }
+    let refund_minor = match normalized(body.amount.clone()) {
+        Some(amount) => match parse_minor_units(&amount) {
+            Some(minor) => Some(minor),
+            None => return validation(
+                ctx,
+                "amount must be a non-negative integer minor-unit amount (for example 1 for one cent)",
+            ),
+        },
         None => None,
     };
+    let refund_amount = refund_minor.map(|minor| minor.to_string());
     let IntegrationPool::Postgres(pool) = &state.pool;
     let attempt = match load_test_attempt_for_check(pool, &subject, &payment_intent_id).await {
         Ok(Some(attempt)) => attempt,
@@ -2480,13 +2487,13 @@ async fn refund_test_payment(
             ),
         );
     }
-    let total_amount = match decimal_amount_minor_units(
+    let total_amount = match parse_minor_units(
         attempt
             .amount
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .unwrap_or("0.01"),
+            .unwrap_or("1"),
     ) {
         Some(minor) => minor,
         None => {
@@ -2499,20 +2506,14 @@ async fn refund_test_payment(
     // The refund may not exceed the captured total: rebinding the same cap the
     // domain applies keeps the test from creating a provider request the PSP
     // would reject and that the status machine would then leave in limbo.
-    if let Some(amount) = refund_amount.as_deref() {
-        match decimal_amount_minor_units(amount) {
-            Some(minor) if minor > 0 && minor <= total_amount => {}
-            Some(_) => {
-                return validation(
-                    ctx,
-                    format!(
-                        "refund amount {} must be between 0.01 and the captured total ({})",
-                        amount,
-                        minor_units_to_decimal_string(total_amount)
-                    ),
-                )
-            }
-            None => return validation(ctx, "amount overflows the supported range"),
+    if let Some(minor) = refund_minor {
+        if minor <= 0 || minor > total_amount {
+            return validation(
+                ctx,
+                format!(
+                    "refund amount {minor} must be between 1 and the captured total ({total_amount}) minor units"
+                ),
+            );
         }
     }
     let store = sdkwork_payment_repository_sqlx::PostgresCommerceRefundStore::new(pool.clone());
@@ -3322,8 +3323,8 @@ async fn load_test_attempt_by_id(
             .try_get::<Option<String>, _>("amount_minor")
             .ok()
             .flatten()
-            .and_then(|minor| minor.trim().parse::<i64>().ok())
-            .map(minor_units_to_decimal_string),
+            .map(|minor| minor.trim().to_owned())
+            .filter(|minor| !minor.is_empty()),
         currency_code: row
             .try_get::<Option<String>, _>("currency_code")
             .ok()
@@ -3381,8 +3382,8 @@ async fn load_test_attempt_for_check(
             .try_get::<Option<String>, _>("amount_minor")
             .ok()
             .flatten()
-            .and_then(|minor| minor.trim().parse::<i64>().ok())
-            .map(minor_units_to_decimal_string),
+            .map(|minor| minor.trim().to_owned())
+            .filter(|minor| !minor.is_empty()),
         currency_code: row
             .try_get::<Option<String>, _>("currency_code")
             .ok()
@@ -3471,23 +3472,18 @@ async fn insert_test_order(
     subject: &AppRuntimeSubject,
     order_id: &str,
     order_no: &str,
-    amount: &str,
+    amount_minor: i64,
     currency_code: &str,
     now: &str,
     expires_at: &str,
 ) -> Result<(), sdkwork_contract_service::CommerceServiceError> {
     let breakdown_id = stable_id("test-payment-breakdown", order_id);
-    // The breakdown amount must be persisted as the canonical minor-unit
-    // integer (e.g. "1" for ¥0.01) — the same representation real orders
-    // store and every downstream reader expects (`CommerceMoney::new`,
-    // `CAST(... AS BIGINT)`). Writing the major-unit string ("0.01") makes the
+    // The breakdown amount is the canonical minor-unit integer (e.g. 1 for
+    // ¥0.01) — the same representation real orders store in NUMERIC(20,0) and
+    // every downstream reader expects (`CommerceMoney::new`,
+    // `CAST(... AS BIGINT)`). Writing a major-unit decimal would make the
     // intent/attempt amount decode fail with "money amount must be a
     // non-negative integer smallest-unit amount".
-    let amount_minor = decimal_amount_minor_units(amount).ok_or_else(|| {
-        sdkwork_contract_service::CommerceServiceError::validation(
-            "amount overflows the supported range",
-        )
-    })?;
     // Bind the canonical minor-unit integer (not a text value): the order
     // module migrated its money columns to native NUMERIC
     // (`0016_money_columns_native_numeric`), and a text parameter cannot be
@@ -3659,53 +3655,18 @@ async fn load_test_payment_method_diagnostic(
     ))
 }
 
-/// Converts a decimal amount string ("12.50", "12", "0.01") to integer
-/// smallest units (1250, 1200, 1) using string arithmetic only.
-fn decimal_amount_minor_units(value: &str) -> Option<i64> {
-    let (yuan_part, cents_part) = value.split_once('.').unwrap_or((value, ""));
-    let yuan: i64 = yuan_part.parse().ok()?;
-    let cents: i64 = match cents_part {
-        "" => 0,
-        single if single.len() == 1 => format!("{single}0").parse().ok()?,
-        two => two[..2].parse().ok()?,
-    };
-    yuan.checked_mul(100)?.checked_add(cents)
-}
-
-/// Formats integer smallest units (1) back to the decimal display string
-/// ("0.01") for the admin response.
-fn minor_units_to_decimal_string(minor_units: i64) -> String {
-    format!("{}.{:02}", minor_units / 100, minor_units % 100)
-}
-
-/// Validates a money string against `^[0-9]+(\.[0-9]{1,2})?$` without regex.
-fn is_money_amount(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.is_empty() || bytes.len() > 32 {
-        return false;
+/// Parses an integer minor-unit amount string (`"1"` = one cent).
+///
+/// The wire unit is the currency's smallest unit (API_SPEC §13.2), so an
+/// amount is a run of ASCII digits. A decimal point, sign, or separator is not
+/// a minor-unit amount and is rejected rather than rescaled; the dev test
+/// console must not accept `"0.01"` and then charge the wrong magnitude.
+fn parse_minor_units(value: &str) -> Option<i64> {
+    let value = value.trim();
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
     }
-    let mut index = 0;
-    while index < bytes.len() && bytes[index].is_ascii_digit() {
-        index += 1;
-    }
-    if index == 0 {
-        return false;
-    }
-    if index < bytes.len() {
-        if bytes[index] != b'.' {
-            return false;
-        }
-        index += 1;
-        let mut fraction_digits = 0;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            fraction_digits += 1;
-            index += 1;
-        }
-        if fraction_digits == 0 || fraction_digits > 2 || index != bytes.len() {
-            return false;
-        }
-    }
-    true
+    value.parse::<i64>().ok()
 }
 
 async fn test_webhook_signature(
@@ -4437,9 +4398,9 @@ fn pg_total(rows: &[PgRow]) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_test_payment_checkout, decimal_amount_minor_units, insert_test_order,
-        now_plus_minutes, now_string, stable_id, AppRuntimeSubject, IntegrationPool,
-        PayerIdentityBody, TEST_PAYMENT_ORDER_TTL_MINUTES,
+        create_test_payment_checkout, insert_test_order, now_plus_minutes, now_string,
+        parse_minor_units, stable_id, AppRuntimeSubject, IntegrationPool, PayerIdentityBody,
+        TEST_PAYMENT_ORDER_TTL_MINUTES,
     };
     use crate::command_headers::AppWriteCommandHeaders;
     use serde_json::json;
@@ -4671,14 +4632,18 @@ mod tests {
     }
 
     #[test]
-    fn decimal_amounts_convert_to_minor_units() {
-        assert_eq!(decimal_amount_minor_units("0.01"), Some(1));
-        assert_eq!(decimal_amount_minor_units("12.50"), Some(1250));
-        assert_eq!(decimal_amount_minor_units("12"), Some(1200));
-        assert_eq!(decimal_amount_minor_units("0.5"), Some(50));
-        assert_eq!(decimal_amount_minor_units("100"), Some(10_000));
-        assert_eq!(decimal_amount_minor_units("not-a-number"), None);
-        assert_eq!(decimal_amount_minor_units("999999999999999999999999"), None);
+    fn test_payment_amount_is_an_integer_minor_unit_string() {
+        assert_eq!(parse_minor_units("1"), Some(1));
+        assert_eq!(parse_minor_units("12"), Some(12));
+        assert_eq!(parse_minor_units("10000"), Some(10_000));
+        // A decimal point is not a minor-unit amount; rescaling it would
+        // silently change the magnitude of a real provider charge.
+        assert_eq!(parse_minor_units("0.01"), None);
+        assert_eq!(parse_minor_units("12.50"), None);
+        assert_eq!(parse_minor_units("-1"), None);
+        assert_eq!(parse_minor_units("not-a-number"), None);
+        assert_eq!(parse_minor_units(""), None);
+        assert_eq!(parse_minor_units("999999999999999999999999"), None);
     }
 
     #[tokio::test]
@@ -4757,7 +4722,7 @@ mod tests {
             &subject,
             &order_id,
             &order_no,
-            "0.01",
+            1,
             "CNY",
             &now_string(),
             &now_plus_minutes(TEST_PAYMENT_ORDER_TTL_MINUTES),

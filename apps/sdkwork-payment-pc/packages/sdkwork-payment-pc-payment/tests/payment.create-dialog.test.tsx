@@ -1,4 +1,4 @@
-﻿import {
+import {
   fireEvent,
   render,
   screen,
@@ -22,7 +22,7 @@ function createPaymentDashboard() {
       failedCount: 0,
       successfulPayments: 0,
       timedOutPayments: 0,
-      totalAmountCny: 0,
+      totalAmountMinor: 0,
       totalCount: 0,
     },
     methods: [
@@ -57,7 +57,7 @@ function createPaymentDashboard() {
 describe("sdkwork-payment-pc-payment create dialog", () => {
   it("renders Chinese create-payment copy and submits a trimmed order id", async () => {
     const createPayment = vi.fn().mockResolvedValue({
-      amountCny: 699,
+      amountMinor: 699,
       canClose: false,
       canReconcile: true,
       canRefreshStatus: true,

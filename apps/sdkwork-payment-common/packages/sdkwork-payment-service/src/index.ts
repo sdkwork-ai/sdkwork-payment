@@ -6,7 +6,7 @@ import {
   type PaymentBackendSdkClient,
   type PaymentSdkMethod,
 } from "@sdkwork/payment-sdk-ports";
-import { formatMoney } from "@sdkwork/utils/money";
+import { formatMoneyMinorUnits } from "@sdkwork/utils/money";
 
 // 重新导出 SDK 客户端类型，避免消费方需要直接依赖 @sdkwork/payment-sdk-ports。
 export type { PaymentAppSdkClient, PaymentBackendSdkClient } from "@sdkwork/payment-sdk-ports";
@@ -261,8 +261,36 @@ export function toSdkworkPaymentNumber(value: unknown, fallback = 0): number {
   return toNullableSdkworkPaymentNumber(value) ?? fallback;
 }
 
-export function formatSdkworkPaymentCurrencyCny(value: number | null | undefined, language = "en-US"): string {
-  return formatMoney(value, { currency: "CNY", locale: language, mode: "symbol" }) ?? "--";
+/**
+ * Parses an integer minor-unit money value (`"699"` = ¥6.99).
+ *
+ * Returns `null` for a missing value, a fraction, a sign, or an overflow: a
+ * decimal here would be a major-unit value that must not be displayed as if it
+ * were minor units.
+ */
+export function toSdkworkPaymentMinorUnits(value: unknown): number | null {
+  const parsed = toNullableSdkworkPaymentNumber(value);
+  if (parsed === null || !Number.isSafeInteger(parsed) || parsed < 0) {
+    return null;
+  }
+  return parsed;
+}
+
+/**
+ * Formats an integer minor-unit CNY amount (fen) for display.
+ *
+ * Payment APIs transmit money as integer minor units (`API_SPEC.md` §13.2), so
+ * the value is formatted through the minor-unit helper: dividing a `699` fen
+ * amount as if it were major units would render `¥699.00` instead of `¥6.99`.
+ */
+export function formatSdkworkPaymentCurrencyMinor(
+  value: number | null | undefined,
+  language = "en-US",
+): string {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    return "--";
+  }
+  return formatMoneyMinorUnits(value, "CNY", language, "symbol") ?? "--";
 }
 
 export function readSdkworkMediaResource(value: unknown): SdkworkMediaResource | undefined {

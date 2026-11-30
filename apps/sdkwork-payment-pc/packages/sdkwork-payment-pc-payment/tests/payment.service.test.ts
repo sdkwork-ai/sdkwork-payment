@@ -166,7 +166,7 @@ describe("sdkwork-payment-pc-payment service", () => {
       failedCount: 0,
       successfulPayments: 1,
       timedOutPayments: 0,
-      totalAmountCny: 998,
+      totalAmountMinor: 998,
       totalCount: 2,
     });
     expect(dashboard.methods[0]).toMatchObject({
@@ -176,7 +176,7 @@ describe("sdkwork-payment-pc-payment service", () => {
       recommendedProductType: "native",
     });
     expect(dashboard.records[0]).toMatchObject({
-      amountCny: 699,
+      amountMinor: 699,
       id: "1001",
       orderId: "ORDER-9",
       paymentMethod: "WECHAT_PAY",
@@ -334,7 +334,7 @@ describe("sdkwork-payment-pc-payment service", () => {
         productType: "native",
       }),
     ).resolves.toMatchObject({
-      amountCny: 699,
+      amountMinor: 699,
       id: "1001",
       orderId: "ORDER-9",
       paymentMethod: "WECHAT_PAY",
@@ -345,7 +345,7 @@ describe("sdkwork-payment-pc-payment service", () => {
     });
 
     await expect(service.getPaymentDetail("1001")).resolves.toMatchObject({
-      amountCny: 699,
+      amountMinor: 699,
       id: "1001",
       orderId: "ORDER-9",
       status: "pending",

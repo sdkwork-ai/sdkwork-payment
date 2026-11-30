@@ -3,6 +3,7 @@ import {
   hasSdkworkPaymentSession,
   requireSdkworkPaymentSession,
   toNullableSdkworkPaymentNumber,
+  toSdkworkPaymentMinorUnits,
   toSdkworkPaymentNumber,
   toSdkworkPaymentOptionalString,
   unwrapSdkworkPaymentResponse,
@@ -54,7 +55,7 @@ export interface SdkworkPaymentPageInfo {
 }
 
 export interface SdkworkPaymentCreateInput {
-  amountCny?: number | null;
+  amountMinor?: number | null;
   businessOrderId?: string;
   businessType?: string;
   clientIp?: string;
@@ -428,7 +429,7 @@ function mapSummary(
   const status = mapPaymentStatus(toSdkworkPaymentOptionalString(payment?.status));
 
   return {
-    amountCny: toNullableSdkworkPaymentNumber(payment?.amount) ?? fallback.amountCny ?? null,
+    amountMinor: toSdkworkPaymentMinorUnits(payment?.amount) ?? fallback.amountMinor ?? null,
     canClose: status === "default" || status === "pending",
     canReconcile: status === "default" || status === "pending" || status === "failed" || status === "timeout",
     canRefreshStatus: status === "default" || status === "pending",
@@ -577,7 +578,10 @@ export function createSdkworkPaymentService(
     async createPayment(input) {
       requireSdkworkPaymentSession(copy.signInRequired);
       const payload = {
-        amount: input.amountCny ?? undefined,
+        amount:
+          typeof input.amountMinor === "number" && Number.isSafeInteger(input.amountMinor)
+            ? String(input.amountMinor)
+            : undefined,
         businessOrderId: toSdkworkPaymentOptionalString(input.businessOrderId),
         businessType: toSdkworkPaymentOptionalString(input.businessType),
         clientIp: toSdkworkPaymentOptionalString(input.clientIp),

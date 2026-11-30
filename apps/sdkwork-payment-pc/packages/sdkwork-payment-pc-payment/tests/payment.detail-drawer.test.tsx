@@ -1,4 +1,4 @@
-﻿import {
+import {
   fireEvent,
   render,
   screen,
@@ -23,7 +23,7 @@ function createPaymentDashboard() {
       failedCount: 0,
       successfulPayments: 0,
       timedOutPayments: 0,
-      totalAmountCny: 699,
+      totalAmountMinor: 699,
       totalCount: 1,
     },
     methods: [],
@@ -42,7 +42,7 @@ function createPaymentDashboard() {
 describe("sdkwork-payment-pc-payment detail drawer", () => {
   it("renders localized payment detail copy, timestamps, QR copy, and action labels", async () => {
     const refreshPaymentStatus = vi.fn().mockResolvedValue({
-      amountCny: 699,
+      amountMinor: 699,
       canClose: false,
       canReconcile: false,
       canRefreshStatus: false,
@@ -59,7 +59,7 @@ describe("sdkwork-payment-pc-payment detail drawer", () => {
       transactionId: "TXN-1001",
     });
     const reconcilePayment = vi.fn().mockResolvedValue({
-      amountCny: 699,
+      amountMinor: 699,
       canClose: false,
       canReconcile: false,
       canRefreshStatus: false,
@@ -78,7 +78,7 @@ describe("sdkwork-payment-pc-payment detail drawer", () => {
       paymentId: "1001",
     });
     const detail: SdkworkPaymentDetail = {
-      amountCny: 699,
+      amountMinor: 699,
       canClose: true,
       canReconcile: true,
       canRefreshStatus: true,
@@ -114,7 +114,7 @@ describe("sdkwork-payment-pc-payment detail drawer", () => {
         isDetailOpen: true,
         relatedPayments: [
           {
-            amountCny: 699,
+            amountMinor: 699,
             canClose: false,
             canReconcile: false,
             canRefreshStatus: false,
@@ -191,7 +191,7 @@ describe("sdkwork-payment-pc-payment detail drawer", () => {
       initialState: {
         dashboard: createPaymentDashboard(),
         detail: {
-          amountCny: 699,
+          amountMinor: 699,
           canClose: false,
           canReconcile: false,
           canRefreshStatus: false,

@@ -1731,7 +1731,9 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             let sql = format!(
                 r#"
                 SELECT id, rule_no, priority, purchase_type, country_code, currency_code, client_platform,
-                       amount_min, amount_max, user_segment, risk_level, channel_id, status, starts_at,
+                       CAST(amount_min AS BIGINT)::TEXT AS amount_min,
+                       CAST(amount_max AS BIGINT)::TEXT AS amount_max,
+                       user_segment, risk_level, channel_id, status, starts_at,
                        ends_at, CAST(created_at AS TEXT) AS created_at, CAST(updated_at AS TEXT) AS updated_at,
                        COUNT(*) OVER() AS total_count
                 FROM commerce_payment_route_rule
@@ -1791,7 +1793,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 r#"
                 INSERT INTO commerce_payment_route_rule
                     (id, tenant_id, organization_id, rule_no, priority, purchase_type, country_code, currency_code, client_platform, amount_min, amount_max, user_segment, risk_level, channel_id, status, starts_at, ends_at, created_at, updated_at)
-                VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9, $10::numeric, $11::numeric, $12, $13, CAST($14 AS TEXT), $15, CAST($16 AS TIMESTAMPTZ), CAST($17 AS TIMESTAMPTZ), CAST($18 AS TIMESTAMPTZ), CAST($18 AS TIMESTAMPTZ))
+                VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9, $10::bigint, $11::bigint, $12, $13, CAST($14 AS TEXT), $15, CAST($16 AS TIMESTAMPTZ), CAST($17 AS TIMESTAMPTZ), CAST($18 AS TIMESTAMPTZ), CAST($18 AS TIMESTAMPTZ))
                 ON CONFLICT (tenant_id, (COALESCE(organization_id, '')), rule_no) WHERE deleted_at IS NULL DO UPDATE SET
                     priority = EXCLUDED.priority,
                     purchase_type = EXCLUDED.purchase_type,
@@ -1807,7 +1809,10 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                     starts_at = EXCLUDED.starts_at,
                     ends_at = EXCLUDED.ends_at,
                     updated_at = EXCLUDED.updated_at
-                RETURNING id, rule_no, priority, purchase_type, country_code, currency_code, client_platform, amount_min, amount_max, user_segment, risk_level, channel_id, status, starts_at, ends_at
+                RETURNING id, rule_no, priority, purchase_type, country_code, currency_code, client_platform,
+                          CAST(amount_min AS BIGINT)::TEXT AS amount_min,
+                          CAST(amount_max AS BIGINT)::TEXT AS amount_max,
+                          user_segment, risk_level, channel_id, status, starts_at, ends_at
                 "#,
             )
             .bind(&id)
@@ -2309,7 +2314,8 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             }
             let sql = format!(
                 r#"
-                SELECT id, payment_intent_id, attempt_no, provider_code, channel_id, amount, currency_code,
+                SELECT id, payment_intent_id, attempt_no, provider_code, channel_id,
+                       CAST(amount AS BIGINT)::TEXT AS amount, currency_code,
                        status, provider_transaction_id, created_at, COUNT(*) OVER() AS total_count
                 FROM commerce_payment_attempt
                 WHERE tenant_id = CAST($1 AS TEXT)
@@ -3699,6 +3705,14 @@ async fn upsert_route_rule_inner(
         Ok(value) => value,
         Err(response) => return response,
     };
+    let amount_min = match validate_optional_minor_units(ctx, body.amount_min, "amountMin") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let amount_max = match validate_optional_minor_units(ctx, body.amount_max, "amountMax") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
     let payload = BackendRouteRulePayload {
         id: route_rule_id,
         tenant_id: subject.tenant_id,
@@ -3709,8 +3723,8 @@ async fn upsert_route_rule_inner(
         country_code: body.country_code,
         currency_code: body.currency_code,
         client_platform: body.client_platform,
-        amount_min: body.amount_min,
-        amount_max: body.amount_max,
+        amount_min,
+        amount_max,
         user_segment: body.user_segment,
         risk_level: body.risk_level,
         channel_id,
@@ -4705,6 +4719,37 @@ fn require_trimmed_string(
         _ => Err(validation(ctx, format!("{field} is required"))),
     }
 }
+
+/// Validates an optional integer minor-unit money field.
+///
+/// Money is stored as a `BIGINT` smallest-unit integer, so a major-unit
+/// decimal (`"10.00"`) or a negative value is not a valid amount and would
+/// otherwise reach the `::bigint` bind as a 500 storage error. Validate here so
+/// the operator gets a 400 that names the field.
+fn validate_optional_minor_units(
+    ctx: Option<&WebRequestContext>,
+    value: Option<String>,
+    field: &str,
+) -> Result<Option<String>, Response> {
+    match value {
+        None => Ok(None),
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if !trimmed.bytes().all(|byte| byte.is_ascii_digit())
+                || trimmed.parse::<i64>().is_err()
+            {
+                return Err(validation(
+                    ctx,
+                    format!("{field} must be a non-negative integer minor-unit amount"),
+                ));
+            }
+            Ok(Some(trimmed.to_owned()))
+        }
+    }
+}
 /// Accepts an operator-supplied lifecycle status from a bounded vocabulary.
 ///
 /// The table enforces the same values with a CHECK constraint, but letting a typo
@@ -4793,6 +4838,21 @@ fn pg_optional_string(row: &PgRow, column: &str) -> Option<String> {
     row.try_get::<Option<String>, _>(column)
         .ok()
         .flatten()
+        .or_else(|| {
+            // Money columns are BIGINT integer minor units. A projection that
+            // forgets the `::TEXT` cast must still render the integer instead of
+            // silently reporting null for every amount.
+            row.try_get::<Option<i64>, _>(column)
+                .ok()
+                .flatten()
+                .map(|value| value.to_string())
+        })
+        .or_else(|| {
+            row.try_get::<Option<i32>, _>(column)
+                .ok()
+                .flatten()
+                .map(|value| value.to_string())
+        })
         .or_else(|| {
             row.try_get::<Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>, _>(
                 column,
@@ -4948,6 +5008,31 @@ fn stable_storage_id(parts: &[&str]) -> String {
 #[cfg(test)]
 mod masked_secret_preview_tests {
     use super::masked_secret_preview;
+
+    #[test]
+    fn route_rule_amount_bounds_accept_only_integer_minor_units() {
+        use super::validate_optional_minor_units;
+
+        assert_eq!(
+            validate_optional_minor_units(None, Some("100".to_owned()), "amountMin")
+                .ok()
+                .flatten(),
+            Some("100".to_owned())
+        );
+        assert_eq!(
+            validate_optional_minor_units(None, None, "amountMin")
+                .ok()
+                .flatten(),
+            None
+        );
+        // A major-unit decimal or a negative value is not a minor-unit amount:
+        // rejecting it here keeps the `::bigint` bind from becoming a 500.
+        assert!(
+            validate_optional_minor_units(None, Some("10.00".to_owned()), "amountMin").is_err()
+        );
+        assert!(validate_optional_minor_units(None, Some("0.01".to_owned()), "amountMax").is_err());
+        assert!(validate_optional_minor_units(None, Some("-1".to_owned()), "amountMin").is_err());
+    }
 
     #[test]
     fn previews_keep_only_the_last_four_characters() {

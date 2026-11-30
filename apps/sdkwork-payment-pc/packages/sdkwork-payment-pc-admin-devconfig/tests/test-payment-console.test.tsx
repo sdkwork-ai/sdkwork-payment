@@ -159,7 +159,7 @@ describe("one-cent test console", () => {
     await waitFor(() => {
       expect(handlers.onCreateTestPayment).toHaveBeenCalledWith({
         methodKey: "wechat_jsapi",
-        amount: "0.01",
+        amount: "1",
         currencyCode: "CNY",
         payerIdentity: { openid: "o-payer-1" },
       });
@@ -175,7 +175,7 @@ describe("one-cent test console", () => {
         outTradeNo: "TP-1",
         methodKey: "wechat_native",
         providerCode: "wechat_pay",
-        amount: "0.01",
+        amount: "1",
         currencyCode: "CNY",
         status: "pending",
         launchKind: "qr_code",
@@ -203,7 +203,7 @@ describe("one-cent test console", () => {
       outTradeNo: "TP-1",
       methodKey: "wechat_jsapi",
       providerCode: "wechat_pay",
-      amount: "0.01",
+      amount: "1",
       currencyCode: "CNY",
       status: "pending",
       launchKind: "jsapi" as const,

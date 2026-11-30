@@ -1,4 +1,4 @@
-﻿import {
+import {
   fireEvent,
   render,
   screen,
@@ -25,7 +25,7 @@ describe("sdkwork-payment-pc-payment page", () => {
           paymentId: "1001",
         }),
         createPayment: vi.fn().mockResolvedValue({
-          amountCny: 699,
+          amountMinor: 699,
           createdAt: "2026-04-03T10:05:00.000Z",
           id: "1001",
           needQuery: true,
@@ -50,7 +50,7 @@ describe("sdkwork-payment-pc-payment page", () => {
             failedCount: 0,
             successfulPayments: 0,
             timedOutPayments: 0,
-            totalAmountCny: 699,
+            totalAmountMinor: 699,
             totalCount: 1,
           },
           methods: [
@@ -72,7 +72,7 @@ describe("sdkwork-payment-pc-payment page", () => {
           ],
           records: [
             {
-              amountCny: 699,
+              amountMinor: 699,
               createdAt: "2026-04-03T10:05:00.000Z",
               id: "1001",
               orderId: "ORDER-9",
@@ -101,7 +101,7 @@ describe("sdkwork-payment-pc-payment page", () => {
             failedCount: 0,
             successfulPayments: 0,
             timedOutPayments: 0,
-            totalAmountCny: 0,
+            totalAmountMinor: 0,
             totalCount: 0,
           },
           methods: [],
@@ -116,7 +116,7 @@ describe("sdkwork-payment-pc-payment page", () => {
           },
         }),
         getPaymentDetail: vi.fn().mockResolvedValue({
-          amountCny: 699,
+          amountMinor: 699,
           createdAt: "2026-04-03T10:05:00.000Z",
           id: "1001",
           needQuery: true,
@@ -134,7 +134,7 @@ describe("sdkwork-payment-pc-payment page", () => {
           subject: "Pro Annual",
         }),
         getPaymentStatus: vi.fn().mockResolvedValue({
-          amountCny: 699,
+          amountMinor: 699,
           createdAt: "2026-04-03T10:05:00.000Z",
           id: "1001",
           orderId: "ORDER-9",
@@ -149,7 +149,7 @@ describe("sdkwork-payment-pc-payment page", () => {
         }),
         listOrderPayments: vi.fn().mockResolvedValue([
           {
-            amountCny: 699,
+            amountMinor: 699,
             createdAt: "2026-04-03T10:05:00.000Z",
             id: "1001",
             orderId: "ORDER-9",
@@ -162,7 +162,7 @@ describe("sdkwork-payment-pc-payment page", () => {
           },
         ]),
         reconcilePayment: vi.fn().mockResolvedValue({
-          amountCny: 699,
+          amountMinor: 699,
           createdAt: "2026-04-03T10:05:00.000Z",
           id: "1001",
           orderId: "ORDER-9",
@@ -236,7 +236,7 @@ describe("sdkwork-payment-pc-payment page", () => {
           failedCount: 0,
           successfulPayments: 0,
           timedOutPayments: 0,
-          totalAmountCny: 0,
+          totalAmountMinor: 0,
           totalCount: 0,
         },
         methods: [],
@@ -258,7 +258,7 @@ describe("sdkwork-payment-pc-payment page", () => {
           failedCount: 0,
           successfulPayments: 0,
           timedOutPayments: 0,
-          totalAmountCny: 0,
+          totalAmountMinor: 0,
           totalCount: 0,
         },
         methods: [

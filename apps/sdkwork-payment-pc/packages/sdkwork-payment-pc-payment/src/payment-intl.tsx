@@ -4,7 +4,7 @@ import {
   useMemo,
   type PropsWithChildren,
 } from "react";
-import { formatSdkworkPaymentCurrencyCny as formatSdkworkCurrencyCny } from "@sdkwork/payment-service";
+import { formatSdkworkPaymentCurrencyMinor as formatSdkworkCurrencyMinor } from "@sdkwork/payment-service";
 import type {
   SdkworkPaymentProductType,
   SdkworkPaymentStatus,
@@ -18,7 +18,7 @@ import {
 
 export interface SdkworkPaymentIntlValue {
   copy: SdkworkPaymentMessages;
-  formatCurrencyCny: (value: number | null | undefined) => string;
+  formatCurrencyMinor: (value: number | null | undefined) => string;
   formatPaginationSummary: (pageInfo: {
     page: number;
     pageSize: number;
@@ -100,8 +100,8 @@ function createSdkworkPaymentIntlValue(
 
   return {
     copy,
-    formatCurrencyCny(value) {
-      return formatSdkworkCurrencyCny(value, resolvedLocale);
+    formatCurrencyMinor(value) {
+      return formatSdkworkCurrencyMinor(value, resolvedLocale);
     },
     formatPaginationSummary(pageInfo) {
       return interpolateSdkworkPaymentTemplate(copy.page.paginationSummary, {

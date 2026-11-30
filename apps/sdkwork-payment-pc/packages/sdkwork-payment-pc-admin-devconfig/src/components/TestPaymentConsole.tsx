@@ -6,7 +6,7 @@
  *
  *   1. Coverage board — every product the shipped adapters declare, with the
  *      exact configuration still missing before a one-cent test can run.
- *   2. Test payment — create a 0.01 payment for the selected product and get
+ *   2. Test payment — create a one-cent payment (1 minor unit) for the selected product and get
  *      the launch surface (QR / redirect / form / card / client payload).
  *   3. Settlement, status and close — poll the provider, simulate settlement
  *      for sandbox and client-payload products, or close the trade.
@@ -96,7 +96,9 @@ export function TestPaymentConsole(props: TestPaymentConsoleProps) {
 
   // The selected product drives the payer fields and the settlement rules.
   const [methodKey, setMethodKey] = React.useState("");
-  const [amount, setAmount] = React.useState("0.01");
+  // Integer minor units: 1 = one cent. A decimal here would be read as a
+  // major-unit amount and charge 100x.
+  const [amount, setAmount] = React.useState("1");
   const [currencyCode, setCurrencyCode] = React.useState("CNY");
   const [payer, setPayer] = React.useState<Record<string, string>>({});
   const [error, setError] = React.useState<string | undefined>();
@@ -228,7 +230,7 @@ export function TestPaymentConsole(props: TestPaymentConsoleProps) {
                 id="test-payment-amount"
                 value={amount}
                 onChange={(event) => setAmount(event.target.value)}
-                placeholder="0.01"
+        placeholder="1"
                 disabled={props.busy}
               />
             </AdminFieldLabel>
