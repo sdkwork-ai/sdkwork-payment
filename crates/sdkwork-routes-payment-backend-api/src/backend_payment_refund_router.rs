@@ -14,7 +14,7 @@ use sdkwork_payment_providers::{
 use sdkwork_payment_repository_sqlx::{
     ensure_provider_account_matches, load_payment_attempt_provider_context_by_id_postgres,
     load_provider_account_for_existing_payment_postgres, PaymentProviderAccountRecord,
-    PostgresCommerceRefundStore,
+    PostgresCommerceRefundStore, RefundAdminAudit,
 };
 use sdkwork_payment_service::{CreateOwnerRefundCommand, RefundView};
 use sdkwork_utils_rust::OffsetListPageParams;
@@ -365,7 +365,12 @@ async fn create_refund(
         Ok(command) => command,
         Err(error) => return map_service_error(ctx, error),
     };
-    let refund = match state.pool.create_refund(command).await {
+    let audit = RefundAdminAudit {
+        actor_user_id: &subject.user_id,
+        action: "payment_refund.create",
+        request_no: Some(&write_headers.request_no),
+    };
+    let refund = match state.pool.create_refund_audited(command, &audit).await {
         Ok(refund) => refund,
         Err(error) => return map_service_error(ctx, error),
     };
@@ -373,12 +378,13 @@ async fn create_refund(
         let refund = if refund_requires_processing_claim(&refund.status) {
             match state
                 .pool
-                .mark_processing(
+                .mark_processing_audited(
                     &subject,
                     &refund.refund_id,
                     &write_headers,
                     "operator",
                     Some(&subject.user_id),
+                    &audit,
                 )
                 .await
             {
@@ -394,12 +400,13 @@ async fn create_refund(
             Ok(ProviderRefundSubmissionState::Succeeded) => {
                 if let Err(error) = state
                     .pool
-                    .mark_succeeded(
+                    .mark_succeeded_audited(
                         &subject,
                         &refund.refund_id,
                         &write_headers,
                         "operator",
                         Some(&subject.user_id),
+                        &audit,
                     )
                     .await
                 {
@@ -409,12 +416,13 @@ async fn create_refund(
             Ok(ProviderRefundSubmissionState::Failed) => {
                 if let Err(error) = state
                     .pool
-                    .mark_failed(
+                    .mark_failed_audited(
                         &subject,
                         &refund.refund_id,
                         &write_headers,
                         "operator",
                         Some(&subject.user_id),
+                        &audit,
                     )
                     .await
                 {
@@ -425,12 +433,13 @@ async fn create_refund(
                 if !refund_submission_retryable(&error) {
                     let _ = state
                         .pool
-                        .mark_failed(
+                        .mark_failed_audited(
                             &subject,
                             &refund.refund_id,
                             &write_headers,
                             "operator",
                             Some(&subject.user_id),
+                            &audit,
                         )
                         .await;
                 }
@@ -488,15 +497,21 @@ async fn retry_refund(
     if body.confirm_refund_no.trim() != refund.refund_no {
         return validation(ctx, "refund confirmation does not match");
     }
+    let audit = RefundAdminAudit {
+        actor_user_id: &subject.user_id,
+        action: "payment_refund.retry",
+        request_no: Some(&write_headers.request_no),
+    };
     let submission = if refund.status == "failed" {
         match state
             .pool
-            .mark_processing(
+            .mark_processing_audited(
                 &subject,
                 &refund.id,
                 &write_headers,
                 "operator",
                 Some(&subject.user_id),
+                &audit,
             )
             .await
         {
@@ -530,12 +545,13 @@ async fn retry_refund(
         Ok(ProviderRefundSubmissionState::Succeeded) => {
             if let Err(error) = state
                 .pool
-                .mark_succeeded(
+                .mark_succeeded_audited(
                     &subject,
                     &refund.id,
                     &write_headers,
                     "operator",
                     Some(&subject.user_id),
+                    &audit,
                 )
                 .await
             {
@@ -545,12 +561,13 @@ async fn retry_refund(
         Ok(ProviderRefundSubmissionState::Failed) => {
             if let Err(error) = state
                 .pool
-                .mark_failed(
+                .mark_failed_audited(
                     &subject,
                     &refund.id,
                     &write_headers,
                     "operator",
                     Some(&subject.user_id),
+                    &audit,
                 )
                 .await
             {
@@ -561,12 +578,13 @@ async fn retry_refund(
             if !refund_submission_retryable(&error) {
                 let _ = state
                     .pool
-                    .mark_failed(
+                    .mark_failed_audited(
                         &subject,
                         &refund.id,
                         &write_headers,
                         "operator",
                         Some(&subject.user_id),
+                        &audit,
                     )
                     .await;
             }
@@ -777,31 +795,34 @@ impl BackendRefundPool {
         }
     }
 
-    async fn create_refund(
+    async fn create_refund_audited(
         &self,
         command: CreateOwnerRefundCommand,
+        audit: &RefundAdminAudit<'_>,
     ) -> Result<RefundView, CommerceServiceError> {
         match self {
             Self::Postgres(pool) => {
                 PostgresCommerceRefundStore::new(pool.clone())
-                    .create_owner_refund(command)
+                    .create_owner_refund_audited(command, audit)
                     .await
             }
         }
     }
 
-    async fn mark_processing(
+    #[allow(clippy::too_many_arguments)]
+    async fn mark_processing_audited(
         &self,
         subject: &AppRuntimeSubject,
         refund_id: &str,
         headers: &AppWriteCommandHeaders,
         actor_type: &str,
         actor_id: Option<&str>,
+        audit: &RefundAdminAudit<'_>,
     ) -> Result<RefundView, CommerceServiceError> {
         match self {
             Self::Postgres(pool) => {
                 PostgresCommerceRefundStore::new(pool.clone())
-                    .mark_owner_refund_provider_submission_processing(
+                    .mark_owner_refund_provider_submission_processing_audited(
                         &subject.tenant_id,
                         subject.organization_id.as_deref(),
                         refund_id,
@@ -809,24 +830,27 @@ impl BackendRefundPool {
                         actor_id,
                         &headers.request_no,
                         &headers.idempotency_key,
+                        audit,
                     )
                     .await
             }
         }
     }
 
-    async fn mark_failed(
+    #[allow(clippy::too_many_arguments)]
+    async fn mark_failed_audited(
         &self,
         subject: &AppRuntimeSubject,
         refund_id: &str,
         headers: &AppWriteCommandHeaders,
         actor_type: &str,
         actor_id: Option<&str>,
+        audit: &RefundAdminAudit<'_>,
     ) -> Result<RefundView, CommerceServiceError> {
         match self {
             Self::Postgres(pool) => {
                 PostgresCommerceRefundStore::new(pool.clone())
-                    .mark_owner_refund_provider_submission_failed(
+                    .mark_owner_refund_provider_submission_failed_audited(
                         &subject.tenant_id,
                         subject.organization_id.as_deref(),
                         refund_id,
@@ -834,24 +858,27 @@ impl BackendRefundPool {
                         actor_id,
                         &headers.request_no,
                         &headers.idempotency_key,
+                        audit,
                     )
                     .await
             }
         }
     }
 
-    async fn mark_succeeded(
+    #[allow(clippy::too_many_arguments)]
+    async fn mark_succeeded_audited(
         &self,
         subject: &AppRuntimeSubject,
         refund_id: &str,
         headers: &AppWriteCommandHeaders,
         actor_type: &str,
         actor_id: Option<&str>,
+        audit: &RefundAdminAudit<'_>,
     ) -> Result<RefundView, CommerceServiceError> {
         match self {
             Self::Postgres(pool) => {
                 PostgresCommerceRefundStore::new(pool.clone())
-                    .mark_owner_refund_provider_submission_succeeded(
+                    .mark_owner_refund_provider_submission_succeeded_audited(
                         &subject.tenant_id,
                         subject.organization_id.as_deref(),
                         refund_id,
@@ -859,6 +886,7 @@ impl BackendRefundPool {
                         actor_id,
                         &headers.request_no,
                         &headers.idempotency_key,
+                        audit,
                     )
                     .await
             }
