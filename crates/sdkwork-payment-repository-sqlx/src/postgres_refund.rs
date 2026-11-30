@@ -7,13 +7,41 @@ use sdkwork_payment_service::{
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
+use crate::admin_audit::{record_admin_audit_event_in_transaction, AdminAuditEvent};
 use crate::order_reference::{load_order_payment_reference_postgres, order_status_is_refundable};
+use crate::payment_event::{
+    insert_payment_event, PaymentEvent, PAYMENT_EVENT_SOURCE_ADMIN,
+    PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT, PAYMENT_EVENT_SOURCE_SYSTEM,
+    PAYMENT_EVENT_TYPE_REFUND_CREATED, PAYMENT_EVENT_TYPE_REFUND_FAILED,
+    PAYMENT_EVENT_TYPE_REFUND_PROCESSING, PAYMENT_EVENT_TYPE_REFUND_SUCCEEDED,
+};
 use crate::shared::{
     current_timestamp_string, ensure_refund_idempotency_replay_matches,
     ensure_refund_requester_idempotency_replay_matches, money_to_minor_units,
     normalize_stored_money_amount, organization_scope_bind, resolve_refund_amount,
     stable_storage_id, store_error, validate_refund_bounds,
 };
+
+/// Actor attribution for a refund mutation performed by a privileged admin
+/// command. The repository owns the transaction and therefore builds the audit
+/// row from the persisted refund identity.
+#[derive(Debug, Clone)]
+pub struct RefundAdminAudit<'a> {
+    pub actor_user_id: &'a str,
+    /// Stable verb such as `payment_refund.create` or `payment_refund.retry`.
+    pub action: &'a str,
+    pub request_no: Option<&'a str>,
+}
+
+#[derive(Debug, Clone)]
+struct SucceededPaymentAttempt {
+    id: String,
+    payment_intent_id: String,
+    amount: String,
+    currency_code: String,
+    provider_code: String,
+    out_trade_no: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct PostgresCommerceRefundStore {
@@ -34,6 +62,24 @@ impl PostgresCommerceRefundStore {
     pub async fn create_owner_refund(
         &self,
         command: CreateOwnerRefundCommand,
+    ) -> Result<RefundView, CommerceServiceError> {
+        self.create_owner_refund_inner(command, None).await
+    }
+
+    /// Creates a refund and records the admin audit event in the same
+    /// transaction as the insert.
+    pub async fn create_owner_refund_audited(
+        &self,
+        command: CreateOwnerRefundCommand,
+        audit: &RefundAdminAudit<'_>,
+    ) -> Result<RefundView, CommerceServiceError> {
+        self.create_owner_refund_inner(command, Some(audit)).await
+    }
+
+    async fn create_owner_refund_inner(
+        &self,
+        command: CreateOwnerRefundCommand,
+        audit: Option<&RefundAdminAudit<'_>>,
     ) -> Result<RefundView, CommerceServiceError> {
         let mut tx = self
             .pool()
@@ -90,7 +136,9 @@ impl PostgresCommerceRefundStore {
         let payment_attempt = find_succeeded_payment_attempt_in_tx(&mut tx, &command)
             .await?
             .ok_or_else(|| CommerceServiceError::not_found("payment attempt was not found"))?;
-        let (payment_attempt_id, paid_amount, paid_currency_code) = payment_attempt;
+        let payment_attempt_id = payment_attempt.id.clone();
+        let paid_amount = payment_attempt.amount.clone();
+        let paid_currency_code = payment_attempt.currency_code.clone();
 
         // The refundable bound is the actually paid amount (the succeeded
         // attempt amount), not the order total — PSP refunds (e.g. WeChat
@@ -180,6 +228,65 @@ impl PostgresCommerceRefundStore {
             &now,
         )
         .await?;
+
+        insert_payment_event(
+            &mut tx,
+            &PaymentEvent {
+                tenant_id: &command.tenant_id,
+                organization_id: command.organization_id.as_deref(),
+                payment_intent_id: &payment_attempt.payment_intent_id,
+                payment_attempt_id: Some(&payment_attempt_id),
+                refund_id: Some(&refund_id),
+                event_type: PAYMENT_EVENT_TYPE_REFUND_CREATED,
+                from_status: None,
+                to_status: "submitted",
+                provider_code: Some(&payment_attempt.provider_code),
+                provider_transaction_id: None,
+                out_trade_no: Some(&payment_attempt.out_trade_no),
+                amount: &refund_amount,
+                currency_code: &command.currency_code,
+                source: if audit.is_some() {
+                    PAYMENT_EVENT_SOURCE_ADMIN
+                } else {
+                    PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT
+                },
+                actor_id: audit
+                    .map(|audit| audit.actor_user_id)
+                    .or(Some(command.requested_by.as_str())),
+                payload: serde_json::json!({
+                    "orderId": command.order_id,
+                    "refundNo": refund_no,
+                    "reasonCode": command.reason_code,
+                    "requestedByType": command.requested_by_type,
+                }),
+            },
+        )
+        .await?;
+
+        if let Some(audit) = audit {
+            record_admin_audit_event_in_transaction(
+                &mut tx,
+                &AdminAuditEvent {
+                    tenant_id: &command.tenant_id,
+                    organization_id: command.organization_id.as_deref(),
+                    actor_user_id: audit.actor_user_id,
+                    action: audit.action,
+                    resource_type: "payment_refund",
+                    resource_id: &refund_id,
+                    request_no: audit.request_no,
+                    detail: serde_json::json!({
+                        "refundNo": refund_no,
+                        "orderId": command.order_id,
+                        "paymentIntentId": payment_attempt.payment_intent_id,
+                        "amount": refund_amount,
+                        "currencyCode": command.currency_code,
+                        "reasonCode": command.reason_code,
+                        "status": "submitted",
+                    }),
+                },
+            )
+            .await?;
+        }
 
         tx.commit()
             .await
@@ -301,6 +408,33 @@ impl PostgresCommerceRefundStore {
             request_no,
             idempotency_key,
             "failed",
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mark_owner_refund_provider_submission_failed_audited(
+        &self,
+        tenant_id: &str,
+        organization_id: Option<&str>,
+        refund_id: &str,
+        actor_type: &str,
+        actor_id: Option<&str>,
+        request_no: &str,
+        idempotency_key: &str,
+        audit: &RefundAdminAudit<'_>,
+    ) -> Result<RefundView, CommerceServiceError> {
+        self.mark_owner_refund_provider_submission_terminal(
+            tenant_id,
+            organization_id,
+            refund_id,
+            actor_type,
+            actor_id,
+            request_no,
+            idempotency_key,
+            "failed",
+            Some(audit),
         )
         .await
     }
@@ -324,6 +458,33 @@ impl PostgresCommerceRefundStore {
             request_no,
             idempotency_key,
             "succeeded",
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mark_owner_refund_provider_submission_succeeded_audited(
+        &self,
+        tenant_id: &str,
+        organization_id: Option<&str>,
+        refund_id: &str,
+        actor_type: &str,
+        actor_id: Option<&str>,
+        request_no: &str,
+        idempotency_key: &str,
+        audit: &RefundAdminAudit<'_>,
+    ) -> Result<RefundView, CommerceServiceError> {
+        self.mark_owner_refund_provider_submission_terminal(
+            tenant_id,
+            organization_id,
+            refund_id,
+            actor_type,
+            actor_id,
+            request_no,
+            idempotency_key,
+            "succeeded",
+            Some(audit),
         )
         .await
     }
@@ -339,6 +500,7 @@ impl PostgresCommerceRefundStore {
         request_no: &str,
         idempotency_key: &str,
         terminal_status: &'static str,
+        audit: Option<&RefundAdminAudit<'_>>,
     ) -> Result<RefundView, CommerceServiceError> {
         let now = current_timestamp_string();
         let mut tx =
@@ -347,13 +509,18 @@ impl PostgresCommerceRefundStore {
             })?;
         let row = sqlx::query(
             r#"
-            SELECT id, refund_no, order_id, payment_attempt_id,
-                   CAST(amount AS BIGINT)::TEXT AS amount, currency_code, status, refund_reason_code
-            FROM commerce_refund
-            WHERE tenant_id = CAST($1 AS TEXT)
-              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-              AND id = CAST($4 AS TEXT)
-              AND deleted_at IS NULL
+            SELECT r.id, r.refund_no, r.order_id, r.payment_attempt_id,
+                   CAST(r.amount AS BIGINT)::TEXT AS amount, r.currency_code, r.status,
+                   r.refund_reason_code, a.payment_intent_id, a.provider_code, a.out_trade_no
+            FROM commerce_refund r
+            LEFT JOIN commerce_payment_attempt a
+              ON a.id = r.payment_attempt_id
+             AND a.tenant_id = r.tenant_id
+             AND a.deleted_at IS NULL
+            WHERE r.tenant_id = CAST($1 AS TEXT)
+              AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $3 IS NULL))
+              AND r.id = CAST($4 AS TEXT)
+              AND r.deleted_at IS NULL
             LIMIT 1
             FOR UPDATE
             "#,
@@ -369,6 +536,19 @@ impl PostgresCommerceRefundStore {
             return Err(CommerceServiceError::not_found("refund was not found"));
         };
         let current_status = string_cell(&row, "status");
+        let refund_no = string_cell(&row, "refund_no");
+        let order_id = string_cell(&row, "order_id");
+        let amount = string_cell(&row, "amount");
+        let currency_code = string_cell(&row, "currency_code");
+        let payment_intent_id = string_cell(&row, "payment_intent_id");
+        let payment_attempt_id = string_cell(&row, "payment_attempt_id");
+        if payment_intent_id.trim().is_empty() {
+            return Err(CommerceServiceError::storage(
+                "refund payment attempt has no payment intent",
+            ));
+        }
+        let provider_code = optional_string_cell(&row, "provider_code");
+        let out_trade_no = optional_string_cell(&row, "out_trade_no");
         crate::shared::ensure_refund_status_transition(Some(&current_status), terminal_status)?;
         let result = sqlx::query(
             r#"
@@ -410,6 +590,65 @@ impl PostgresCommerceRefundStore {
             &now,
         )
         .await?;
+        let event_type = if terminal_status == "succeeded" {
+            PAYMENT_EVENT_TYPE_REFUND_SUCCEEDED
+        } else {
+            PAYMENT_EVENT_TYPE_REFUND_FAILED
+        };
+        insert_payment_event(
+            &mut tx,
+            &PaymentEvent {
+                tenant_id,
+                organization_id,
+                payment_intent_id: &payment_intent_id,
+                payment_attempt_id: Some(&payment_attempt_id),
+                refund_id: Some(refund_id),
+                event_type,
+                from_status: Some(&current_status),
+                to_status: terminal_status,
+                provider_code: provider_code.as_deref(),
+                provider_transaction_id: None,
+                out_trade_no: out_trade_no.as_deref(),
+                amount: &amount,
+                currency_code: &currency_code,
+                source: if audit.is_some() {
+                    PAYMENT_EVENT_SOURCE_ADMIN
+                } else {
+                    PAYMENT_EVENT_SOURCE_SYSTEM
+                },
+                actor_id: audit.map(|audit| audit.actor_user_id).or(actor_id),
+                payload: serde_json::json!({
+                    "refundNo": refund_no,
+                    "orderId": order_id,
+                    "reasonCode": optional_string_cell(&row, "refund_reason_code"),
+                }),
+            },
+        )
+        .await?;
+        if let Some(audit) = audit {
+            record_admin_audit_event_in_transaction(
+                &mut tx,
+                &AdminAuditEvent {
+                    tenant_id,
+                    organization_id,
+                    actor_user_id: audit.actor_user_id,
+                    action: audit.action,
+                    resource_type: "payment_refund",
+                    resource_id: refund_id,
+                    request_no: audit.request_no,
+                    detail: serde_json::json!({
+                        "refundNo": refund_no,
+                        "orderId": order_id,
+                        "paymentIntentId": payment_intent_id,
+                        "amount": amount,
+                        "currencyCode": currency_code,
+                        "fromStatus": current_status,
+                        "toStatus": terminal_status,
+                    }),
+                },
+            )
+            .await?;
+        }
         tx.commit()
             .await
             .map_err(|error| store_error("failed to commit refund terminal transaction", error))?;
@@ -430,6 +669,56 @@ impl PostgresCommerceRefundStore {
         request_no: &str,
         idempotency_key: &str,
     ) -> Result<RefundView, CommerceServiceError> {
+        self.mark_owner_refund_provider_submission_processing_inner(
+            tenant_id,
+            organization_id,
+            refund_id,
+            actor_type,
+            actor_id,
+            request_no,
+            idempotency_key,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mark_owner_refund_provider_submission_processing_audited(
+        &self,
+        tenant_id: &str,
+        organization_id: Option<&str>,
+        refund_id: &str,
+        actor_type: &str,
+        actor_id: Option<&str>,
+        request_no: &str,
+        idempotency_key: &str,
+        audit: &RefundAdminAudit<'_>,
+    ) -> Result<RefundView, CommerceServiceError> {
+        self.mark_owner_refund_provider_submission_processing_inner(
+            tenant_id,
+            organization_id,
+            refund_id,
+            actor_type,
+            actor_id,
+            request_no,
+            idempotency_key,
+            Some(audit),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn mark_owner_refund_provider_submission_processing_inner(
+        &self,
+        tenant_id: &str,
+        organization_id: Option<&str>,
+        refund_id: &str,
+        actor_type: &str,
+        actor_id: Option<&str>,
+        request_no: &str,
+        idempotency_key: &str,
+        audit: Option<&RefundAdminAudit<'_>>,
+    ) -> Result<RefundView, CommerceServiceError> {
         let now = current_timestamp_string();
         let mut tx =
             self.pool.begin().await.map_err(|error| {
@@ -437,13 +726,18 @@ impl PostgresCommerceRefundStore {
             })?;
         let row = sqlx::query(
             r#"
-            SELECT id, refund_no, order_id, payment_attempt_id,
-                   CAST(amount AS BIGINT)::TEXT AS amount, currency_code, status, refund_reason_code
-            FROM commerce_refund
-            WHERE tenant_id = CAST($1 AS TEXT)
-              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-              AND id = CAST($4 AS TEXT)
-              AND deleted_at IS NULL
+            SELECT r.id, r.refund_no, r.order_id, r.payment_attempt_id,
+                   CAST(r.amount AS BIGINT)::TEXT AS amount, r.currency_code, r.status,
+                   r.refund_reason_code, a.payment_intent_id, a.provider_code, a.out_trade_no
+            FROM commerce_refund r
+            LEFT JOIN commerce_payment_attempt a
+              ON a.id = r.payment_attempt_id
+             AND a.tenant_id = r.tenant_id
+             AND a.deleted_at IS NULL
+            WHERE r.tenant_id = CAST($1 AS TEXT)
+              AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $3 IS NULL))
+              AND r.id = CAST($4 AS TEXT)
+              AND r.deleted_at IS NULL
             LIMIT 1
             FOR UPDATE
             "#,
@@ -459,12 +753,21 @@ impl PostgresCommerceRefundStore {
             return Err(CommerceServiceError::not_found("refund was not found"));
         };
         let current_status = string_cell(&row, "status");
+        let refund_no = string_cell(&row, "refund_no");
         let order_id = string_cell(&row, "order_id");
         let payment_attempt_id = string_cell(&row, "payment_attempt_id");
         let refund_currency_code = string_cell(&row, "currency_code");
-        let refund_amount_minor = money_to_minor_units(&normalize_stored_money_amount(
-            &string_cell(&row, "amount"),
-        )?)?;
+        let refund_amount = string_cell(&row, "amount");
+        let payment_intent_id = string_cell(&row, "payment_intent_id");
+        if payment_intent_id.trim().is_empty() {
+            return Err(CommerceServiceError::storage(
+                "refund payment attempt has no payment intent",
+            ));
+        }
+        let provider_code = optional_string_cell(&row, "provider_code");
+        let out_trade_no = optional_string_cell(&row, "out_trade_no");
+        let refund_amount_minor =
+            money_to_minor_units(&normalize_stored_money_amount(&refund_amount)?)?;
         // Serialize the retry decision with refund creation and the other
         // retries for this order. A failed refund no longer reserves capacity,
         // so another refund may have consumed it before this retry lands; the
@@ -540,6 +843,60 @@ impl PostgresCommerceRefundStore {
             &now,
         )
         .await?;
+        insert_payment_event(
+            &mut tx,
+            &PaymentEvent {
+                tenant_id,
+                organization_id,
+                payment_intent_id: &payment_intent_id,
+                payment_attempt_id: Some(&payment_attempt_id),
+                refund_id: Some(refund_id),
+                event_type: PAYMENT_EVENT_TYPE_REFUND_PROCESSING,
+                from_status: Some(&current_status),
+                to_status: "processing",
+                provider_code: provider_code.as_deref(),
+                provider_transaction_id: None,
+                out_trade_no: out_trade_no.as_deref(),
+                amount: &refund_amount,
+                currency_code: &refund_currency_code,
+                source: if audit.is_some() {
+                    PAYMENT_EVENT_SOURCE_ADMIN
+                } else {
+                    PAYMENT_EVENT_SOURCE_SYSTEM
+                },
+                actor_id: audit.map(|audit| audit.actor_user_id).or(actor_id),
+                payload: serde_json::json!({
+                    "refundNo": refund_no,
+                    "orderId": order_id,
+                    "reasonCode": optional_string_cell(&row, "refund_reason_code"),
+                }),
+            },
+        )
+        .await?;
+        if let Some(audit) = audit {
+            record_admin_audit_event_in_transaction(
+                &mut tx,
+                &AdminAuditEvent {
+                    tenant_id,
+                    organization_id,
+                    actor_user_id: audit.actor_user_id,
+                    action: audit.action,
+                    resource_type: "payment_refund",
+                    resource_id: refund_id,
+                    request_no: audit.request_no,
+                    detail: serde_json::json!({
+                        "refundNo": refund_no,
+                        "orderId": order_id,
+                        "paymentIntentId": payment_intent_id,
+                        "amount": refund_amount,
+                        "currencyCode": refund_currency_code,
+                        "fromStatus": current_status,
+                        "toStatus": "processing",
+                    }),
+                },
+            )
+            .await?;
+        }
         tx.commit().await.map_err(|error| {
             store_error("failed to commit refund submission transaction", error)
         })?;
@@ -595,10 +952,11 @@ async fn ensure_order_entitlement_refund_supported(
 async fn find_succeeded_payment_attempt_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     command: &CreateOwnerRefundCommand,
-) -> Result<Option<(String, String, String)>, CommerceServiceError> {
+) -> Result<Option<SucceededPaymentAttempt>, CommerceServiceError> {
     let row = sqlx::query(
         r#"
-        SELECT id, CAST(amount AS BIGINT)::TEXT AS amount, currency_code
+        SELECT id, payment_intent_id, CAST(amount AS BIGINT)::TEXT AS amount, currency_code,
+               provider_code, out_trade_no
         FROM commerce_payment_attempt
         WHERE tenant_id = CAST($1 AS TEXT)
           AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
@@ -622,12 +980,13 @@ async fn find_succeeded_payment_attempt_in_tx(
     .await
     .map_err(|error| store_error("failed to load payment attempt for refund", error))?;
 
-    Ok(row.map(|row| {
-        (
-            string_cell(&row, "id"),
-            string_cell(&row, "amount"),
-            string_cell(&row, "currency_code"),
-        )
+    Ok(row.map(|row| SucceededPaymentAttempt {
+        id: string_cell(&row, "id"),
+        payment_intent_id: string_cell(&row, "payment_intent_id"),
+        amount: string_cell(&row, "amount"),
+        currency_code: string_cell(&row, "currency_code"),
+        provider_code: string_cell(&row, "provider_code"),
+        out_trade_no: string_cell(&row, "out_trade_no"),
     }))
 }
 

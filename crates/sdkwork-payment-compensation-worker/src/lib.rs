@@ -890,6 +890,7 @@ mod tests {
             tenant_id: "tenant-1".to_owned(),
             organization_id: None,
             order_id: "order-1".to_owned(),
+            payment_intent_id: "intent-1".to_owned(),
             provider_code: "stripe".to_owned(),
             refund_no: "refund-no-1".to_owned(),
             payment_attempt_id: "attempt-1".to_owned(),

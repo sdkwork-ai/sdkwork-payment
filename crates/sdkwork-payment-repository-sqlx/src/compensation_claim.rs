@@ -27,6 +27,10 @@ use sdkwork_contract_service::CommerceServiceError;
 use serde_json::Value;
 use sqlx::{Pool, Postgres, Row};
 
+use crate::payment_event::{
+    insert_payment_event, PaymentEvent, PAYMENT_EVENT_SOURCE_SYSTEM,
+    PAYMENT_EVENT_TYPE_ATTEMPT_PROCESSING, PAYMENT_EVENT_TYPE_REFUND_PROCESSING,
+};
 use crate::shared::store_error;
 
 /// A claimed payment attempt awaiting PSP status query.
@@ -54,6 +58,7 @@ pub struct ClaimedRefund {
     pub tenant_id: String,
     pub organization_id: Option<String>,
     pub order_id: String,
+    pub payment_intent_id: String,
     pub provider_code: String,
     pub refund_no: String,
     pub payment_attempt_id: String,
@@ -193,6 +198,33 @@ pub async fn claim_due_payment_attempts_postgres(
         .execute(&mut *tx)
         .await
         .map_err(|error| store_error("failed to mark claimed payment attempts", error))?;
+        for claim in claimed.iter().filter(|claim| fresh_ids.contains(&claim.id)) {
+            insert_payment_event(
+                &mut tx,
+                &PaymentEvent {
+                    tenant_id: &claim.tenant_id,
+                    organization_id: claim.organization_id.as_deref(),
+                    payment_intent_id: &claim.payment_intent_id,
+                    payment_attempt_id: Some(&claim.id),
+                    refund_id: None,
+                    event_type: PAYMENT_EVENT_TYPE_ATTEMPT_PROCESSING,
+                    from_status: Some("pending"),
+                    to_status: "processing",
+                    provider_code: Some(&claim.provider_code),
+                    provider_transaction_id: claim.provider_transaction_id.as_deref(),
+                    out_trade_no: Some(&claim.out_trade_no),
+                    amount: &claim.amount,
+                    currency_code: &claim.currency_code,
+                    source: PAYMENT_EVENT_SOURCE_SYSTEM,
+                    actor_id: None,
+                    payload: serde_json::json!({
+                        "orderId": claim.order_id,
+                        "claimedBy": "compensation_sweep",
+                    }),
+                },
+            )
+            .await?;
+        }
     }
     tx.commit()
         .await
@@ -305,7 +337,8 @@ pub async fn claim_succeeded_unsettled_refunds_postgres(
         .map_err(|error| store_error("failed to begin settled refund claim", error))?;
     let rows = sqlx::query(
         r#"
-        SELECT r.id, r.tenant_id, r.organization_id, r.order_id, pa.provider_code, r.refund_no,
+        SELECT r.id, r.tenant_id, r.organization_id, r.order_id, pa.payment_intent_id,
+               pa.provider_code, r.refund_no,
                r.payment_attempt_id, r.status,
                CAST(COALESCE(r.amount, 0) AS BIGINT)::TEXT AS amount,
                r.currency_code, r.request_no, r.idempotency_key, r.refund_reason_code
@@ -335,9 +368,7 @@ pub async fn claim_succeeded_unsettled_refunds_postgres(
     .bind(limit)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|error| {
-        store_error("failed to claim settled unsettled refunds", error)
-    })?;
+    .map_err(|error| store_error("failed to claim settled unsettled refunds", error))?;
     let claimed = rows
         .iter()
         .map(|row| ClaimedRefund {
@@ -345,6 +376,7 @@ pub async fn claim_succeeded_unsettled_refunds_postgres(
             tenant_id: string_cell(row, "tenant_id"),
             organization_id: optional_string_cell(row, "organization_id"),
             order_id: string_cell(row, "order_id"),
+            payment_intent_id: string_cell(row, "payment_intent_id"),
             provider_code: string_cell(row, "provider_code"),
             refund_no: string_cell(row, "refund_no"),
             payment_attempt_id: string_cell(row, "payment_attempt_id"),
@@ -383,7 +415,8 @@ pub async fn claim_due_refunds_postgres(
         .map_err(|error| store_error("failed to begin refund claim", error))?;
     let rows = sqlx::query(
         r#"
-        SELECT r.id, r.tenant_id, r.organization_id, r.order_id, pa.provider_code, r.refund_no,
+        SELECT r.id, r.tenant_id, r.organization_id, r.order_id, pa.payment_intent_id,
+               pa.provider_code, r.refund_no,
                r.payment_attempt_id, r.status,
                CAST(COALESCE(r.amount, 0) AS BIGINT)::TEXT AS amount,
                r.currency_code, r.request_no, r.idempotency_key, r.refund_reason_code
@@ -436,6 +469,7 @@ pub async fn claim_due_refunds_postgres(
             tenant_id: string_cell(row, "tenant_id"),
             organization_id: optional_string_cell(row, "organization_id"),
             order_id: string_cell(row, "order_id"),
+            payment_intent_id: string_cell(row, "payment_intent_id"),
             provider_code: string_cell(row, "provider_code"),
             refund_no: string_cell(row, "refund_no"),
             payment_attempt_id: string_cell(row, "payment_attempt_id"),
@@ -465,6 +499,37 @@ pub async fn claim_due_refunds_postgres(
         .execute(&mut *tx)
         .await
         .map_err(|error| store_error("failed to mark claimed refunds", error))?;
+        for claim in claimed
+            .iter()
+            .filter(|claim| claim.status.eq_ignore_ascii_case("submitted"))
+        {
+            insert_payment_event(
+                &mut tx,
+                &PaymentEvent {
+                    tenant_id: &claim.tenant_id,
+                    organization_id: claim.organization_id.as_deref(),
+                    payment_intent_id: &claim.payment_intent_id,
+                    payment_attempt_id: Some(&claim.payment_attempt_id),
+                    refund_id: Some(&claim.id),
+                    event_type: PAYMENT_EVENT_TYPE_REFUND_PROCESSING,
+                    from_status: Some("submitted"),
+                    to_status: "processing",
+                    provider_code: Some(&claim.provider_code),
+                    provider_transaction_id: None,
+                    out_trade_no: None,
+                    amount: &claim.amount,
+                    currency_code: &claim.currency_code,
+                    source: PAYMENT_EVENT_SOURCE_SYSTEM,
+                    actor_id: None,
+                    payload: serde_json::json!({
+                        "orderId": claim.order_id,
+                        "refundNo": claim.refund_no,
+                        "claimedBy": "compensation_sweep",
+                    }),
+                },
+            )
+            .await?;
+        }
     }
     tx.commit()
         .await

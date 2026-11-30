@@ -20,6 +20,11 @@ use crate::payment_attempt_context::{
     load_attempt_by_out_trade_no_postgres, PaymentWebhookAttemptContext,
     PaymentWebhookAttemptIdentity,
 };
+use crate::payment_event::{
+    insert_payment_event, PaymentEvent, PAYMENT_EVENT_SOURCE_PROVIDER_CALLBACK,
+    PAYMENT_EVENT_TYPE_REFUND_FAILED, PAYMENT_EVENT_TYPE_REFUND_PROCESSING,
+    PAYMENT_EVENT_TYPE_REFUND_SUCCEEDED,
+};
 use crate::postgres_refund::insert_refund_event;
 use crate::postgres_webhook_ingestion::{
     persist_webhook_event_postgres, IngestProviderWebhookCommand,
@@ -467,7 +472,8 @@ async fn apply_webhook_refund_status_postgres(
         SELECT r.id, r.order_id, r.payment_attempt_id, r.status,
                CAST(COALESCE(r.amount, 0) AS BIGINT)::TEXT AS amount,
                r.currency_code AS refund_currency_code,
-               a.currency_code AS attempt_currency_code
+               a.currency_code AS attempt_currency_code,
+               a.payment_intent_id, a.provider_code, a.out_trade_no
         FROM commerce_refund r
         LEFT JOIN commerce_payment_attempt a
           ON a.id = r.payment_attempt_id
@@ -495,6 +501,15 @@ async fn apply_webhook_refund_status_postgres(
     let order_id = string_cell(&row, "order_id");
     let amount = string_cell(&row, "amount");
     let current_status = string_cell(&row, "status");
+    let refund_currency_code = string_cell(&row, "refund_currency_code");
+    let payment_attempt_id = string_cell(&row, "payment_attempt_id");
+    let payment_intent_id = string_cell(&row, "payment_intent_id");
+    if payment_intent_id.trim().is_empty() {
+        return Err(CommerceServiceError::storage(
+            "refund payment attempt has no payment intent",
+        ));
+    }
+    let out_trade_no = string_cell(&row, "out_trade_no");
 
     let Some(target_status) = map_provider_refund_status_raw(provider_code, raw_status) else {
         return Ok(RefundWebhookApply::Applied(IngestedRefundContext {
@@ -618,6 +633,37 @@ async fn apply_webhook_refund_status_postgres(
         &webhook_event_key,
         &webhook_event_key,
         now,
+    )
+    .await?;
+    let event_type = match target_status {
+        REFUND_STATUS_SUCCEEDED => PAYMENT_EVENT_TYPE_REFUND_SUCCEEDED,
+        REFUND_STATUS_PROCESSING => PAYMENT_EVENT_TYPE_REFUND_PROCESSING,
+        _ => PAYMENT_EVENT_TYPE_REFUND_FAILED,
+    };
+    insert_payment_event(
+        tx,
+        &PaymentEvent {
+            tenant_id,
+            organization_id,
+            payment_intent_id: &payment_intent_id,
+            payment_attempt_id: Some(&payment_attempt_id),
+            refund_id: Some(&refund_id),
+            event_type,
+            from_status: Some(from_status.as_str()),
+            to_status: target_status,
+            provider_code: Some(provider_code),
+            provider_transaction_id: None,
+            out_trade_no: Some(&out_trade_no),
+            amount: &amount,
+            currency_code: &refund_currency_code,
+            source: PAYMENT_EVENT_SOURCE_PROVIDER_CALLBACK,
+            actor_id: Some("refund-webhook"),
+            payload: serde_json::json!({
+                "refundNo": refund_no,
+                "orderId": order_id,
+                "providerStatus": raw_status,
+            }),
+        },
     )
     .await?;
 

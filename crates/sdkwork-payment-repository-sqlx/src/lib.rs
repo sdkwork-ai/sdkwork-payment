@@ -13,6 +13,7 @@ mod owner_payment_params;
 pub mod payment_attempt_context;
 mod payment_channel;
 pub mod payment_domain_setting;
+pub mod payment_event;
 mod payment_method;
 pub mod postgres_owner_order_payment;
 pub mod postgres_payment;
@@ -87,11 +88,23 @@ pub use payment_domain_setting::{
     upsert_payment_domain_setting_postgres, PaymentDomainSettingView,
     UpsertPaymentDomainSettingCommand, CASHIER_URL_TEMPLATE_SUFFIX,
 };
+pub use payment_event::{
+    insert_payment_event, list_payment_events_for_intent_postgres, PaymentEvent, PaymentEventPage,
+    PaymentEventRecord, PAYMENT_EVENT_PAYLOAD_MAX_BYTES, PAYMENT_EVENT_SOURCE_ADMIN,
+    PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT, PAYMENT_EVENT_SOURCE_PROVIDER_CALLBACK,
+    PAYMENT_EVENT_SOURCE_RECONCILIATION, PAYMENT_EVENT_SOURCE_SYSTEM,
+    PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED, PAYMENT_EVENT_TYPE_ATTEMPT_CLOSED,
+    PAYMENT_EVENT_TYPE_ATTEMPT_CREATED, PAYMENT_EVENT_TYPE_ATTEMPT_FAILED,
+    PAYMENT_EVENT_TYPE_ATTEMPT_PROCESSING, PAYMENT_EVENT_TYPE_ATTEMPT_SUCCEEDED,
+    PAYMENT_EVENT_TYPE_INTENT_CREATED, PAYMENT_EVENT_TYPE_REFUND_CREATED,
+    PAYMENT_EVENT_TYPE_REFUND_FAILED, PAYMENT_EVENT_TYPE_REFUND_PROCESSING,
+    PAYMENT_EVENT_TYPE_REFUND_SUCCEEDED,
+};
 pub use payment_method::PostgresCommercePaymentMethodStore;
 pub use postgres_owner_order_payment::PostgresCommerceOwnerOrderPaymentStore;
 pub use postgres_payment::PostgresCommercePaymentRecordStore;
 pub use postgres_payment_intent::PostgresCommercePaymentIntentStore;
-pub use postgres_refund::PostgresCommerceRefundStore;
+pub use postgres_refund::{PostgresCommerceRefundStore, RefundAdminAudit};
 pub use postgres_refund_webhook_ingestion::{
     ingest_provider_refund_webhook_postgres, parse_refund_notify_facts,
     IngestProviderRefundWebhookOutcome, IngestedRefundContext, ParsedRefundNotifyFacts,

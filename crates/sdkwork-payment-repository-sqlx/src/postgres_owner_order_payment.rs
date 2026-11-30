@@ -9,6 +9,11 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use crate::order_reference::{order_expiration_is_payable, order_status_is_payable};
 use crate::owner_payment_params::owner_order_payment_params;
 use crate::payment_channel::select_payment_channel_postgres;
+use crate::payment_event::{
+    insert_payment_event, PaymentEvent, PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+    PAYMENT_EVENT_SOURCE_SYSTEM, PAYMENT_EVENT_TYPE_ATTEMPT_CREATED,
+    PAYMENT_EVENT_TYPE_ATTEMPT_SUCCEEDED, PAYMENT_EVENT_TYPE_INTENT_CREATED,
+};
 use crate::shared::{
     current_timestamp_string, ensure_confirmation_intent_update,
     ensure_owner_payment_idempotency_replay_matches, normalize_stored_money_amount,
@@ -56,7 +61,8 @@ FOR UPDATE
 "#;
 
 const LOAD_OWNER_PAYMENT_ATTEMPT_FOR_CONFIRMATION: &str = r#"
-SELECT id, payment_intent_id, status,
+SELECT id, payment_intent_id, status, provider_code, provider_transaction_id,
+       CAST(amount AS BIGINT)::TEXT AS amount, currency_code,
        to_char(paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS paid_at,
        out_trade_no
 FROM commerce_payment_attempt
@@ -392,7 +398,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
             &command.idempotency_key,
         );
 
-        sqlx::query(
+        let intent_insert = sqlx::query(
             r#"
             INSERT INTO commerce_payment_intent
                 (id, tenant_id, organization_id, owner_user_id, order_id, payment_intent_no,
@@ -422,6 +428,34 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         .await
         .map_err(|error| store_error("failed to insert owner order payment intent", error))?;
 
+        if intent_insert.rows_affected() == 1 {
+            insert_payment_event(
+                &mut tx,
+                &PaymentEvent {
+                    tenant_id: &command.tenant_id,
+                    organization_id: command.organization_id.as_deref(),
+                    payment_intent_id: &payment_intent_id,
+                    payment_attempt_id: None,
+                    refund_id: None,
+                    event_type: PAYMENT_EVENT_TYPE_INTENT_CREATED,
+                    from_status: None,
+                    to_status: CommercePaymentStatus::Pending.as_str(),
+                    provider_code: Some(&channel.provider_code),
+                    provider_transaction_id: None,
+                    out_trade_no: None,
+                    amount: total_amount.as_str(),
+                    currency_code: &currency_code,
+                    source: PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+                    actor_id: Some(&command.owner_user_id),
+                    payload: serde_json::json!({
+                        "orderId": command.order_id,
+                        "paymentMethod": command.payment_method,
+                    }),
+                },
+            )
+            .await?;
+        }
+
         if let Some(existing) = load_owner_payment_outcome_by_idempotency_in_tx(
             &mut tx,
             &command,
@@ -439,7 +473,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         let callback_payload =
             owner_payment_callback_payload(&command, channel.provider_account_id.as_deref());
 
-        sqlx::query(
+        let attempt_insert = sqlx::query(
             r#"
             INSERT INTO commerce_payment_attempt
                 (id, tenant_id, organization_id, owner_user_id, payment_intent_id, order_id,
@@ -472,6 +506,34 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         .execute(&mut *tx)
         .await
         .map_err(|error| store_error("failed to insert owner order payment attempt", error))?;
+
+        if attempt_insert.rows_affected() == 1 {
+            insert_payment_event(
+                &mut tx,
+                &PaymentEvent {
+                    tenant_id: &command.tenant_id,
+                    organization_id: command.organization_id.as_deref(),
+                    payment_intent_id: &payment_intent_id,
+                    payment_attempt_id: Some(&payment_attempt_id),
+                    refund_id: None,
+                    event_type: PAYMENT_EVENT_TYPE_ATTEMPT_CREATED,
+                    from_status: None,
+                    to_status: CommercePaymentStatus::Pending.as_str(),
+                    provider_code: Some(&channel.provider_code),
+                    provider_transaction_id: None,
+                    out_trade_no: Some(&out_trade_no),
+                    amount: total_amount.as_str(),
+                    currency_code: &currency_code,
+                    source: PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+                    actor_id: Some(&command.owner_user_id),
+                    payload: serde_json::json!({
+                        "orderId": command.order_id,
+                        "paymentMethod": command.payment_method,
+                    }),
+                },
+            )
+            .await?;
+        }
 
         let outcome = load_owner_payment_outcome_by_idempotency_in_tx(
             &mut tx,
@@ -732,6 +794,41 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                 .unwrap_or_default(),
         )?;
 
+        if attempt_update.rows_affected() == 1 {
+            let attempt_amount = string_cell(&locked_attempt, "amount");
+            let attempt_currency_code = string_cell(&locked_attempt, "currency_code");
+            let provider_code = optional_string_cell(&locked_attempt, "provider_code");
+            let provider_transaction_id =
+                optional_string_cell(&locked_attempt, "provider_transaction_id");
+            let attempt_out_trade_no = optional_string_cell(&locked_attempt, "out_trade_no");
+            insert_payment_event(
+                &mut tx,
+                &PaymentEvent {
+                    tenant_id,
+                    organization_id,
+                    payment_intent_id: &payment_intent_id,
+                    payment_attempt_id: Some(&attempt_id),
+                    refund_id: None,
+                    event_type: PAYMENT_EVENT_TYPE_ATTEMPT_SUCCEEDED,
+                    from_status: Some(&attempt_status),
+                    to_status: CommercePaymentStatus::Succeeded.as_str(),
+                    provider_code: provider_code.as_deref(),
+                    provider_transaction_id: provider_transaction_id.as_deref(),
+                    out_trade_no: attempt_out_trade_no.as_deref(),
+                    amount: &attempt_amount,
+                    currency_code: &attempt_currency_code,
+                    source: PAYMENT_EVENT_SOURCE_SYSTEM,
+                    actor_id: Some(owner_user_id),
+                    payload: serde_json::json!({
+                        "orderId": order_id,
+                        "paidAt": paid_at,
+                        "confirmedBy": "owner_order_payment_confirmation",
+                    }),
+                },
+            )
+            .await?;
+        }
+
         tx.commit().await.map_err(|error| {
             store_error(
                 "failed to commit owner order payment confirmation transaction",
@@ -977,4 +1074,3 @@ mod tests {
         assert!(source.contains("provider_code: command.payment_method.clone()"));
     }
 }
-

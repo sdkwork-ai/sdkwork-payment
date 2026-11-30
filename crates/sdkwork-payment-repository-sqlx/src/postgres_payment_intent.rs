@@ -13,6 +13,10 @@ use crate::order_reference::{
     load_order_payment_reference_postgres, order_payment_reference_is_payable,
 };
 use crate::payment_channel::select_payment_channel_postgres;
+use crate::payment_event::{
+    insert_payment_event, PaymentEvent, PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+    PAYMENT_EVENT_TYPE_ATTEMPT_CREATED, PAYMENT_EVENT_TYPE_INTENT_CREATED,
+};
 use crate::shared::{
     ensure_payment_attempt_idempotency_replay_matches,
     ensure_payment_intent_idempotency_replay_matches, normalize_stored_money_amount,
@@ -145,6 +149,32 @@ impl PostgresCommercePaymentIntentStore {
                 "payment intent idempotency conflict: existing record not found",
             ));
         }
+
+        insert_payment_event(
+            &mut tx,
+            &PaymentEvent {
+                tenant_id: &command.tenant_id,
+                organization_id: command.organization_id.as_deref(),
+                payment_intent_id: &payment_intent_id,
+                payment_attempt_id: None,
+                refund_id: None,
+                event_type: PAYMENT_EVENT_TYPE_INTENT_CREATED,
+                from_status: None,
+                to_status: status,
+                provider_code: Some(&method.provider_code),
+                provider_transaction_id: None,
+                out_trade_no: None,
+                amount: order_ref.total_amount.as_str(),
+                currency_code: order_currency_code(&order_ref),
+                source: PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+                actor_id: Some(&command.owner_user_id),
+                payload: serde_json::json!({
+                    "orderId": command.order_id,
+                    "paymentMethod": method.method_key,
+                }),
+            },
+        )
+        .await?;
 
         tx.commit()
             .await
@@ -448,6 +478,32 @@ impl PostgresCommercePaymentIntentStore {
                     CommerceServiceError::storage("payment attempt idempotency replay failed")
                 });
         }
+
+        insert_payment_event(
+            &mut tx,
+            &PaymentEvent {
+                tenant_id: &command.tenant_id,
+                organization_id: command.organization_id.as_deref(),
+                payment_intent_id: &command.payment_intent_id,
+                payment_attempt_id: Some(&attempt_id),
+                refund_id: None,
+                event_type: PAYMENT_EVENT_TYPE_ATTEMPT_CREATED,
+                from_status: None,
+                to_status: pending,
+                provider_code: Some(&channel.provider_code),
+                provider_transaction_id: None,
+                out_trade_no: Some(&out_trade_no),
+                amount: intent.amount.as_str(),
+                currency_code: &intent.currency_code,
+                source: PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
+                actor_id: Some(&command.owner_user_id),
+                payload: serde_json::json!({
+                    "orderId": intent.order_id,
+                    "paymentMethod": intent.payment_method,
+                }),
+            },
+        )
+        .await?;
 
         sqlx::query(
             r#"
@@ -778,4 +834,3 @@ mod tests {
         );
     }
 }
-

@@ -2,6 +2,13 @@ use crate::payment_attempt_context::{
     load_attempt_by_out_trade_no_postgres, load_payment_webhook_attempt_context_by_id_postgres,
     PaymentWebhookAttemptContext, PaymentWebhookAttemptIdentity,
 };
+use crate::payment_event::{
+    insert_payment_event, PaymentEvent, PAYMENT_EVENT_SOURCE_PROVIDER_CALLBACK,
+    PAYMENT_EVENT_SOURCE_RECONCILIATION, PAYMENT_EVENT_SOURCE_SYSTEM,
+    PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED, PAYMENT_EVENT_TYPE_ATTEMPT_CLOSED,
+    PAYMENT_EVENT_TYPE_ATTEMPT_FAILED, PAYMENT_EVENT_TYPE_ATTEMPT_PROCESSING,
+    PAYMENT_EVENT_TYPE_ATTEMPT_SUCCEEDED,
+};
 use crate::shared::{current_timestamp_string, store_error, string_cell};
 use crate::webhook_event_payload::{
     build_stored_webhook_payload, parse_stored_webhook_payload, provider_scoped_webhook_event_id,
@@ -553,6 +560,59 @@ fn validate_webhook_settlement_facts(
     None
 }
 
+/// A second succeeded attempt for the same order with a different provider
+/// trade number. Reporting it would charge the order twice.
+#[derive(Debug, Clone, Eq, PartialEq)]
+struct SucceededAttemptConflict {
+    payment_attempt_id: String,
+    out_trade_no: String,
+}
+
+/// Fails closed when another attempt for the order already succeeded with a
+/// different `out_trade_no`. The current attempt may only settle when every
+/// other succeeded attempt is the same trade.
+fn find_succeeded_attempt_conflict(
+    current_attempt_id: &str,
+    current_out_trade_no: &str,
+    attempts: &[(String, String, String)],
+) -> Option<SucceededAttemptConflict> {
+    attempts
+        .iter()
+        .find(|(attempt_id, out_trade_no, status)| {
+            attempt_id != current_attempt_id
+                && out_trade_no.trim() != current_out_trade_no.trim()
+                && matches!(
+                    status.trim().to_ascii_lowercase().as_str(),
+                    "succeeded" | "success" | "paid"
+                )
+        })
+        .map(|(attempt_id, out_trade_no, _)| SucceededAttemptConflict {
+            payment_attempt_id: attempt_id.clone(),
+            out_trade_no: out_trade_no.clone(),
+        })
+}
+
+/// Event type for an attempt status transition. `pending` has no lifecycle
+/// event type: it is the creation state and never a callback outcome we record.
+fn attempt_event_type(target_status: &str) -> Option<&'static str> {
+    match target_status.trim().to_ascii_lowercase().as_str() {
+        "processing" => Some(PAYMENT_EVENT_TYPE_ATTEMPT_PROCESSING),
+        "succeeded" | "success" | "paid" => Some(PAYMENT_EVENT_TYPE_ATTEMPT_SUCCEEDED),
+        "failed" => Some(PAYMENT_EVENT_TYPE_ATTEMPT_FAILED),
+        "canceled" | "cancelled" => Some(PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED),
+        "closed" => Some(PAYMENT_EVENT_TYPE_ATTEMPT_CLOSED),
+        _ => None,
+    }
+}
+
+fn webhook_event_source(source: WebhookSettlementSource) -> &'static str {
+    match source {
+        WebhookSettlementSource::Provider => PAYMENT_EVENT_SOURCE_PROVIDER_CALLBACK,
+        WebhookSettlementSource::InternalSynthetic => PAYMENT_EVENT_SOURCE_SYSTEM,
+        WebhookSettlementSource::InternalConverged => PAYMENT_EVENT_SOURCE_RECONCILIATION,
+    }
+}
+
 pub async fn apply_webhook_payment_status_postgres(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     identity: &PaymentWebhookAttemptIdentity,
@@ -582,6 +642,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
     let row = sqlx::query(
         r#"
         SELECT id, payment_intent_id, tenant_id, organization_id, owner_user_id, order_id, status,
+               provider_code, out_trade_no, provider_transaction_id,
                CAST(amount AS BIGINT)::TEXT AS amount, currency_code
         FROM commerce_payment_attempt
         WHERE id = CAST($1 AS TEXT)
@@ -791,6 +852,97 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
         CommerceServiceError::conflict("payment webhook attempt changed identity during settlement")
     })?;
     let attempt_status = string_cell(&attempt_row, "status");
+    if target_status.eq_ignore_ascii_case("succeeded") {
+        // Lock every attempt that belongs to this order before deciding whether
+        // the success may be reported. The order lock above serializes competing
+        // settlements; locking the attempt set makes the double-capture check
+        // durable for callbacks that race through different attempts.
+        let attempt_rows = sqlx::query(
+            r#"
+            SELECT id, out_trade_no, status
+            FROM commerce_payment_attempt
+            WHERE tenant_id = CAST($1 AS TEXT)
+              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
+              AND order_id = CAST($4 AS TEXT)
+              AND deleted_at IS NULL
+            ORDER BY id
+            FOR UPDATE
+            "#,
+        )
+        .bind(&resolved_tenant_id)
+        .bind(resolved_organization_id.as_deref())
+        .bind(resolved_organization_id.as_deref())
+        .bind(&order_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| store_error("failed to lock order payment attempts", error))?;
+        let attempts = attempt_rows
+            .iter()
+            .map(|row| {
+                (
+                    string_cell(row, "id"),
+                    string_cell(row, "out_trade_no"),
+                    string_cell(row, "status"),
+                )
+            })
+            .collect::<Vec<_>>();
+        if let Some(conflict) =
+            find_succeeded_attempt_conflict(&attempt_id, &identity.out_trade_no, &attempts)
+        {
+            let attempt_amount = string_cell(&row, "amount");
+            let attempt_currency_code = string_cell(&row, "currency_code");
+            let provider_transaction_id = row
+                .try_get::<Option<String>, _>("provider_transaction_id")
+                .ok()
+                .flatten();
+            // Record the refusal durably without moving either attempt: the
+            // second capture is never applied and the order is not notified a
+            // second time.
+            insert_payment_event(
+                &mut *tx,
+                &PaymentEvent {
+                    tenant_id: &resolved_tenant_id,
+                    organization_id: resolved_organization_id.as_deref(),
+                    payment_intent_id: &payment_intent_id,
+                    payment_attempt_id: Some(&attempt_id),
+                    refund_id: None,
+                    event_type: PAYMENT_EVENT_TYPE_ATTEMPT_FAILED,
+                    from_status: Some(&attempt_status),
+                    to_status: &attempt_status,
+                    provider_code: Some(&identity.provider_code),
+                    provider_transaction_id: provider_transaction_id.as_deref(),
+                    out_trade_no: Some(&identity.out_trade_no),
+                    amount: &attempt_amount,
+                    currency_code: &attempt_currency_code,
+                    source: webhook_event_source(settlement_source),
+                    actor_id: None,
+                    payload: serde_json::json!({
+                        "rejection": "payment_double_capture",
+                        "conflictingPaymentAttemptId": conflict.payment_attempt_id,
+                        "conflictingOutTradeNo": conflict.out_trade_no,
+                        "outTradeNo": identity.out_trade_no,
+                        "orderId": order_id,
+                    }),
+                },
+            )
+            .await?;
+            tracing::warn!(
+                target = "payment.webhook.settlement",
+                provider_code = %identity.provider_code,
+                out_trade_no = %identity.out_trade_no,
+                conflicting_out_trade_no = %conflict.out_trade_no,
+                "payment success refusal: another attempt for this order already succeeded"
+            );
+            return Ok(AppliedPaymentStatus {
+                status: Some(target_status.to_owned()),
+                applied: false,
+                rejected_reason: Some(format!(
+                    "payment_double_capture: attempt {} already succeeded with out_trade_no {}",
+                    conflict.payment_attempt_id, conflict.out_trade_no
+                )),
+            });
+        }
+    }
     if !intent_status.eq_ignore_ascii_case(target_status) {
         // A webhook that conflicts with a terminal intent state (e.g. a stale
         // failed notification after success) must be acked idempotently with
@@ -860,6 +1012,39 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
                 "webhook payment attempt update did not affect exactly one row",
             ));
         }
+        if let Some(event_type) = attempt_event_type(target_status) {
+            let attempt_amount = string_cell(&row, "amount");
+            let attempt_currency_code = string_cell(&row, "currency_code");
+            let provider_transaction_id = row
+                .try_get::<Option<String>, _>("provider_transaction_id")
+                .ok()
+                .flatten();
+            insert_payment_event(
+                &mut *tx,
+                &PaymentEvent {
+                    tenant_id: &resolved_tenant_id,
+                    organization_id: resolved_organization_id.as_deref(),
+                    payment_intent_id: &payment_intent_id,
+                    payment_attempt_id: Some(&attempt_id),
+                    refund_id: None,
+                    event_type,
+                    from_status: Some(&attempt_status),
+                    to_status: target_status,
+                    provider_code: Some(&identity.provider_code),
+                    provider_transaction_id: provider_transaction_id.as_deref(),
+                    out_trade_no: Some(&identity.out_trade_no),
+                    amount: &attempt_amount,
+                    currency_code: &attempt_currency_code,
+                    source: webhook_event_source(settlement_source),
+                    actor_id: None,
+                    payload: serde_json::json!({
+                        "orderId": order_id,
+                        "providerStatus": raw_status,
+                    }),
+                },
+            )
+            .await?;
+        }
     }
     Ok(AppliedPaymentStatus {
         status: Some(target_status.to_owned()),
@@ -872,8 +1057,8 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
 mod tests {
     use super::webhook_transition_allowed;
     use super::{
-        validate_webhook_settlement_facts, AppliedPaymentStatus, REJECTED_WEBHOOK_STATUS,
-        REPLAYABLE_WEBHOOK_STATUSES,
+        attempt_event_type, find_succeeded_attempt_conflict, validate_webhook_settlement_facts,
+        AppliedPaymentStatus, REJECTED_WEBHOOK_STATUS, REPLAYABLE_WEBHOOK_STATUSES,
     };
     use crate::webhook_amount::NotifiedWebhookAmount;
     use crate::webhook_event_payload::WebhookSettlementSource;
@@ -1137,5 +1322,64 @@ mod tests {
             ),
             "payment_amount_mismatch:",
         );
+    }
+
+    #[test]
+    fn double_capture_guard_fails_closed_for_a_second_succeeded_trade() {
+        let attempts = vec![
+            (
+                "attempt-a".to_owned(),
+                "trade-a".to_owned(),
+                "succeeded".to_owned(),
+            ),
+            (
+                "attempt-b".to_owned(),
+                "trade-b".to_owned(),
+                "pending".to_owned(),
+            ),
+        ];
+        let conflict = find_succeeded_attempt_conflict("attempt-b", "trade-b", &attempts)
+            .expect("a different succeeded trade must fail closed");
+        assert_eq!("attempt-a", conflict.payment_attempt_id);
+        assert_eq!("trade-a", conflict.out_trade_no);
+    }
+
+    #[test]
+    fn double_capture_guard_allows_same_trade_replays_and_pending_siblings() {
+        let attempts = vec![
+            (
+                "attempt-a".to_owned(),
+                "trade-a".to_owned(),
+                "succeeded".to_owned(),
+            ),
+            (
+                "attempt-b".to_owned(),
+                "trade-b".to_owned(),
+                "pending".to_owned(),
+            ),
+        ];
+        assert_eq!(
+            None,
+            find_succeeded_attempt_conflict("attempt-a", "trade-a", &attempts)
+        );
+        // A sibling that has not succeeded is not a competing capture.
+        assert_eq!(
+            None,
+            find_succeeded_attempt_conflict("attempt-a", "trade-a", &attempts[1..])
+        );
+    }
+
+    #[test]
+    fn lifecycle_event_types_cover_terminal_attempt_states_but_not_pending() {
+        for (status, expected) in [
+            ("processing", "attempt_processing"),
+            ("succeeded", "attempt_succeeded"),
+            ("failed", "attempt_failed"),
+            ("canceled", "attempt_canceled"),
+            ("closed", "attempt_closed"),
+        ] {
+            assert_eq!(Some(expected), attempt_event_type(status));
+        }
+        assert_eq!(None, attempt_event_type("pending"));
     }
 }
