@@ -75,3 +75,6 @@ tables:
   - name: commerce_payment_reconciliation_mismatch
     lifecycle_status: active
     owner: sdkwork-payment
+  - name: commerce_payment_event
+    lifecycle_status: active
+    owner: sdkwork-payment

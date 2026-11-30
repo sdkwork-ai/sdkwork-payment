@@ -70,6 +70,15 @@
       "lock": "heavyweight",
       "lock_timeout": "2s",
       "statement_timeout": "30s"
+    },
+    "0015_payment_lifecycle_event.up.sql": {
+      "engine": "postgres",
+      "reversible": "true",
+      "rollback": "down-migration (drop the lifecycle event table and its indexes)",
+      "transactional": "true",
+      "lock": "lightweight",
+      "lock_timeout": "2s",
+      "statement_timeout": "30s"
     }
   }
 }
