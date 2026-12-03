@@ -9,9 +9,9 @@
 //! secrets or embeds env-baked configuration into the binary.
 
 use opentelemetry::trace::TracerProvider as _;
-use tracing_subscriber::prelude::*;
 use opentelemetry::KeyValue;
 use opentelemetry_sdk::Resource;
+use tracing_subscriber::prelude::*;
 
 const DEFAULT_SERVICE_NAME: &str = "sdkwork-payment-standalone";
 
@@ -66,7 +66,10 @@ impl OtelGuard {
 /// Builds the OTLP/HTTP span tracer. Returns `Ok(None)` when export is not
 /// requested; `Err` carries operator-actionable guidance for a present-but
 /// unusable configuration.
-type OtelTracerParts = (opentelemetry_sdk::trace::SdkTracer, opentelemetry_sdk::trace::SdkTracerProvider);
+type OtelTracerParts = (
+    opentelemetry_sdk::trace::SdkTracer,
+    opentelemetry_sdk::trace::SdkTracerProvider,
+);
 fn build_otlp_tracer() -> Result<Option<OtelTracerParts>, String> {
     if !otlp_export_requested() {
         return Ok(None);

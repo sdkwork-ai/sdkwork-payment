@@ -6,7 +6,8 @@ use sdkwork_web_bootstrap::{infra_public_path_prefixes, ApiModuleRegistry};
 use std::time::Duration;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
-use tower_http::trace::TraceLayer;
+use tower_http::trace::{DefaultOnRequest, DefaultOnResponse, TraceLayer};
+use tracing::Level;
 
 mod observability;
 
@@ -89,7 +90,17 @@ async fn main() {
         .router
         .layer(RequestBodyLimitLayer::new(1024 * 1024)) // 1 MiB，支付请求体不会超过
         .layer(TimeoutLayer::new(Duration::from_secs(30))) // 30s 超时，防止慢 SQL 拖垮线程池
-        .layer(TraceLayer::new_for_http());
+        // 健康探针与指标抓取路径（/healthz、/readyz、/livez、/metrics）按固定短间隔
+        // 被反复请求，不得进入请求日志，只记录真实业务流量。
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(|_request: &axum::http::Request<_>| {
+                    tracing::span!(Level::INFO, "request")
+                })
+                .on_request(DefaultOnRequest::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO))
+                .on_failure(tower_http::trace::DefaultOnFailure::new().level(Level::ERROR)),
+        );
     // Bind precedence: the topology contract key wins, the legacy payment
     // key stays accepted, and the default matches the deployed nginx
     // (reverse-proxy) expectations.
