@@ -59,7 +59,7 @@ import type {
   PaymentProviderAdminController,
   PaymentProviderAdminState,
   PaymentProviderAccountView,
-  ProviderAccountCredentialsView,
+  ProviderAccountCredentialPreviews,
 } from "../types/provider-admin-types";
 import { resolveProviderAccountName } from "../types/provider-admin-types";
 
@@ -176,9 +176,25 @@ export function PaymentProviderAdminWorkspace(
     if (dialog.kind !== "edit") {
       return;
     }
-    // Saving an account takes effect immediately: credentials are encrypted on
-    // write, and the status saved is applied as-is (no Test → Activate gate).
-    await controller.updateProviderAccount(dialog.account.id, draft);
+    const account = dialog.account;
+    const enabling = draft.status === "active" && account.status !== "active";
+    if (enabling) {
+      // Activating from the editor must pass the same readiness gate as the row
+      // Enable action; otherwise an untested account could be switched straight
+      // into live routing.
+      const result = await controller.testProviderAccount(account.id, {
+        environment: draft.environment ?? account.environment,
+        dryRun: true,
+      });
+      if (!result.ok) {
+        throw new Error(
+          result.diagnostic
+            ? `${t("Provider account readiness validation failed.")} ${result.diagnostic}`
+            : t("Provider account readiness validation failed."),
+        );
+      }
+    }
+    await controller.updateProviderAccount(account.id, draft);
     setDialog({ kind: "closed" });
     toast.success(t("Provider account updated."));
   }
@@ -416,9 +432,32 @@ export function PaymentProviderAdminWorkspace(
                 canCreate={props.capabilities.canCreateSubMerchant}
                 canDelete={props.capabilities.canDeleteSubMerchant}
                 canUpdate={props.capabilities.canUpdateSubMerchant}
-                onCreate={(draft) => void controller.createSubMerchant(draft)}
-                onUpdate={(id, draft) => void controller.updateSubMerchant(id, draft)}
-                onDelete={(id) => void controller.deleteSubMerchant(id)}
+                // These handlers must return the controller promise: the
+                // sub-merchant dialog awaits them to decide whether to close,
+                // and a dropped promise would close the dialog before the
+                // mutation settles while its rejection goes unhandled.
+                onCreate={async (draft) => {
+                  await controller.createSubMerchant(draft);
+                  toast.success(t("Sub-merchant created."));
+                }}
+                onUpdate={async (id, draft) => {
+                  await controller.updateSubMerchant(id, draft);
+                  toast.success(t("Sub-merchant updated."));
+                }}
+                onDelete={async (id) => {
+                  try {
+                    await controller.deleteSubMerchant(id);
+                    toast.success(t("Sub-merchant deleted."));
+                  } catch (error) {
+                    // The delete confirmation dialog has no inline error slot;
+                    // report here instead of letting the failure disappear.
+                    toast.error(
+                      error instanceof Error
+                        ? error.message
+                        : t("Failed to delete sub-merchant."),
+                    );
+                  }
+                }}
                 onLoadMore={() => loadSubMerchants(selectedPartnerAccount?.id)}
               />
             </div>
@@ -465,8 +504,11 @@ export function PaymentProviderAdminWorkspace(
               mode={dialog.kind === "create" ? "create" : "update"}
               initial={dialog.kind === "edit" ? dialog.account : undefined}
               partnerAccountOptions={partnerAccounts}
-              readCredentials={dialog.kind === "edit"
-                ? () => controller.readProviderAccountCredentials(dialog.account.id)
+              // Reading previews requires the credential-management
+              // permission; without it the request would 403 and only add
+              // console noise, so the hint is simply omitted.
+              readCredentialPreviews={dialog.kind === "edit" && props.capabilities.canRotateProviderCredentials
+                ? () => controller.readProviderAccountCredentialPreviews(dialog.account.id)
                 : undefined}
               countryOptions={props.countryOptions}
               currencyOptions={props.currencyOptions}
@@ -582,7 +624,9 @@ export function PaymentProviderAdminWorkspace(
             <RotateCredentialsDialog
               account={dialog.account}
               busy={state.status === "saving"}
-              readCredentials={() => controller.readProviderAccountCredentials(dialog.account.id)}
+              readPreviews={props.capabilities.canRotateProviderCredentials
+                ? () => controller.readProviderAccountCredentialPreviews(dialog.account.id)
+                : undefined}
               onCancel={() => setDialog({ kind: "closed" })}
               onSubmit={handleRotate}
             />
@@ -600,7 +644,8 @@ export function PaymentProviderAdminWorkspace(
 interface RotateCredentialsDialogProps {
   account: PaymentProviderAccountView;
   busy: boolean;
-  readCredentials?(): Promise<ProviderAccountCredentialsView>;
+  /** Display-only masked previews of the installed credentials. */
+  readPreviews?(): Promise<ProviderAccountCredentialPreviews>;
   onCancel(): void;
   onSubmit(draft: PaymentCredentialRotateDraft): Promise<void> | void;
 }
@@ -641,31 +686,38 @@ function RotateCredentialsDialog(props: RotateCredentialsDialogProps) {
   const [generating, setGenerating] = React.useState<"primarySecret" | "webhookSecret" | "certificate" | null>(null);
   /** Which field was last copied (drives the transient "Copied!" label). */
   const [copiedField, setCopiedField] = React.useState<"primarySecret" | "webhookSecret" | "certificate" | null>(null);
+  /** Masked previews of the installed credentials, shown beside empty
+   *  replacement fields. Never an input value: the backend does not return
+   *  plaintext, and submitting a mask would destroy the real secret. */
+  const [previews, setPreviews] = React.useState({
+    primarySecret: "",
+    webhookSecret: "",
+    certificate: "",
+  });
+  const readPreviewsRef = React.useRef(props.readPreviews);
+  readPreviewsRef.current = props.readPreviews;
 
-  // Show the currently saved credential values so the operator can compare
-  // before replacing them.
   React.useEffect(() => {
-    if (!props.readCredentials) {
+    if (!readPreviewsRef.current) {
       return;
     }
     let cancelled = false;
-    void props.readCredentials()
-      .then((credentials) => {
+    void readPreviewsRef.current()
+      .then((result) => {
         if (cancelled) return;
-        setState((prev) => ({
-          ...prev,
-          primarySecret: credentials.primarySecret ?? "",
-          webhookSecret: credentials.webhookSecret ?? "",
-          certificate: credentials.certificate ?? "",
-        }));
+        setPreviews({
+          primarySecret: result.primarySecretPreview ?? "",
+          webhookSecret: result.webhookSecretPreview ?? "",
+          certificate: result.certificatePreview ?? "",
+        });
       })
       .catch(() => {
-        // Load failures surface through the workspace error toast.
+        // Preview load failures only cost the "installed" hint.
       });
     return () => {
       cancelled = true;
     };
-  }, [props.readCredentials]);
+  }, [props.account.id]);
 
   const showPemFields =
     props.account.providerCode === "alipay" || props.account.providerCode === "wechat_pay";
@@ -771,6 +823,14 @@ function RotateCredentialsDialog(props: RotateCredentialsDialogProps) {
             className="resize-y font-mono"
             autoComplete="new-password"
           />
+          {previews.primarySecret ? (
+            <p className="mt-1 text-xs text-[var(--sdk-color-text-secondary)]" data-slot="credential-preview">
+              {t("Installed version:")}{" "}
+              <code className="rounded bg-[var(--sdk-color-bg-subtle)] px-1 font-mono">
+                {previews.primarySecret}
+              </code>
+            </p>
+          ) : null}
           <div className="flex items-center justify-between gap-2">
             <PemFilePicker
               maxBytes={MAX_SECRET_FILE_BYTES}
@@ -824,6 +884,14 @@ function RotateCredentialsDialog(props: RotateCredentialsDialogProps) {
             className="resize-y font-mono"
             autoComplete="new-password"
           />
+          {previews.webhookSecret ? (
+            <p className="mt-1 text-xs text-[var(--sdk-color-text-secondary)]" data-slot="credential-preview">
+              {t("Installed version:")}{" "}
+              <code className="rounded bg-[var(--sdk-color-bg-subtle)] px-1 font-mono">
+                {previews.webhookSecret}
+              </code>
+            </p>
+          ) : null}
           <div className="flex items-center justify-between gap-2">
             <PemFilePicker
               maxBytes={MAX_SECRET_FILE_BYTES}
@@ -881,6 +949,14 @@ function RotateCredentialsDialog(props: RotateCredentialsDialogProps) {
             className="resize-y font-mono"
             autoComplete="new-password"
           />
+          {previews.certificate ? (
+            <p className="mt-1 text-xs text-[var(--sdk-color-text-secondary)]" data-slot="credential-preview">
+              {t("Installed version:")}{" "}
+              <code className="rounded bg-[var(--sdk-color-bg-subtle)] px-1 font-mono">
+                {previews.certificate}
+              </code>
+            </p>
+          ) : null}
           <div className="flex items-center justify-between gap-2">
             <PemFilePicker
               maxBytes={MAX_CERTIFICATE_FILE_BYTES}

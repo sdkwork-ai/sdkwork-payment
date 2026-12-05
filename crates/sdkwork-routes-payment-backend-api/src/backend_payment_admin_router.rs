@@ -1789,53 +1789,112 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .unwrap_or("0");
-            let row = sqlx::query(
-                r#"
-                INSERT INTO commerce_payment_route_rule
-                    (id, tenant_id, organization_id, rule_no, priority, purchase_type, country_code, currency_code, client_platform, amount_min, amount_max, user_segment, risk_level, channel_id, status, starts_at, ends_at, created_at, updated_at)
-                VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9, $10::bigint, $11::bigint, $12, $13, CAST($14 AS TEXT), $15, CAST($16 AS TIMESTAMPTZ), CAST($17 AS TIMESTAMPTZ), CAST($18 AS TIMESTAMPTZ), CAST($18 AS TIMESTAMPTZ))
-                ON CONFLICT (tenant_id, (COALESCE(organization_id, '')), rule_no) WHERE deleted_at IS NULL DO UPDATE SET
-                    priority = EXCLUDED.priority,
-                    purchase_type = EXCLUDED.purchase_type,
-                    country_code = EXCLUDED.country_code,
-                    currency_code = EXCLUDED.currency_code,
-                    client_platform = EXCLUDED.client_platform,
-                    amount_min = EXCLUDED.amount_min,
-                    amount_max = EXCLUDED.amount_max,
-                    user_segment = EXCLUDED.user_segment,
-                    risk_level = EXCLUDED.risk_level,
-                    channel_id = EXCLUDED.channel_id,
-                    status = EXCLUDED.status,
-                    starts_at = EXCLUDED.starts_at,
-                    ends_at = EXCLUDED.ends_at,
-                    updated_at = EXCLUDED.updated_at
-                RETURNING id, rule_no, priority, purchase_type, country_code, currency_code, client_platform,
-                          CAST(amount_min AS BIGINT)::TEXT AS amount_min,
-                          CAST(amount_max AS BIGINT)::TEXT AS amount_max,
-                          user_segment, risk_level, channel_id, status, starts_at, ends_at
-                "#,
-            )
-            .bind(&id)
-            .bind(&payload.tenant_id)
-            .bind(organization_id)
-            .bind(&payload.rule_no)
-            .bind(payload.priority)
-            .bind(payload.purchase_type.as_deref())
-            .bind(payload.country_code.as_deref())
-            .bind(payload.currency_code.as_deref())
-            .bind(payload.client_platform.as_deref())
-            .bind(payload.amount_min.as_deref())
-            .bind(payload.amount_max.as_deref())
-            .bind(payload.user_segment.as_deref())
-            .bind(payload.risk_level.as_deref())
-            .bind(&payload.channel_id)
-            .bind(&payload.status)
-            .bind(payload.starts_at.as_deref())
-            .bind(payload.ends_at.as_deref())
-            .bind(&now)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|error| CommerceServiceError::storage(format!("failed to upsert route rule: {error}")))?;
+            // `ruleNo` is immutable and is not part of the update command, so an
+            // update is addressed by id. Re-inserting the row through the
+            // (tenant, organization, rule_no) upsert would target a rule_no that
+            // does not exist yet and then collide on the primary key.
+            let row = if payload.id.is_some() {
+                let row = sqlx::query(
+                    r#"
+                    UPDATE commerce_payment_route_rule SET
+                        priority = $2,
+                        purchase_type = $3,
+                        country_code = $4,
+                        currency_code = $5,
+                        client_platform = $6,
+                        amount_min = $7::bigint,
+                        amount_max = $8::bigint,
+                        user_segment = $9,
+                        risk_level = $10,
+                        channel_id = CAST($11 AS TEXT),
+                        status = $12,
+                        starts_at = CAST($13 AS TIMESTAMPTZ),
+                        ends_at = CAST($14 AS TIMESTAMPTZ),
+                        updated_at = CAST($15 AS TIMESTAMPTZ)
+                    WHERE id = CAST($1 AS TEXT)
+                      AND tenant_id = CAST($16 AS TEXT)
+                      AND organization_id = COALESCE(CAST($17 AS TEXT), '0')
+                      AND deleted_at IS NULL
+                    RETURNING id, rule_no, priority, purchase_type, country_code, currency_code, client_platform,
+                              CAST(amount_min AS BIGINT)::TEXT AS amount_min,
+                              CAST(amount_max AS BIGINT)::TEXT AS amount_max,
+                              user_segment, risk_level, channel_id, status, starts_at, ends_at
+                    "#,
+                )
+                .bind(&id)
+                .bind(payload.priority)
+                .bind(payload.purchase_type.as_deref())
+                .bind(payload.country_code.as_deref())
+                .bind(payload.currency_code.as_deref())
+                .bind(payload.client_platform.as_deref())
+                .bind(payload.amount_min.as_deref())
+                .bind(payload.amount_max.as_deref())
+                .bind(payload.user_segment.as_deref())
+                .bind(payload.risk_level.as_deref())
+                .bind(&payload.channel_id)
+                .bind(&payload.status)
+                .bind(payload.starts_at.as_deref())
+                .bind(payload.ends_at.as_deref())
+                .bind(&now)
+                .bind(&payload.tenant_id)
+                .bind(payload.organization_id.as_deref())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| {
+                    CommerceServiceError::storage(format!("failed to update route rule: {error}"))
+                })?;
+                row.ok_or_else(|| {
+                    CommerceServiceError::not_found("payment route rule was not found")
+                })?
+            } else {
+                sqlx::query(
+                    r#"
+                    INSERT INTO commerce_payment_route_rule
+                        (id, tenant_id, organization_id, rule_no, priority, purchase_type, country_code, currency_code, client_platform, amount_min, amount_max, user_segment, risk_level, channel_id, status, starts_at, ends_at, created_at, updated_at)
+                    VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9, $10::bigint, $11::bigint, $12, $13, CAST($14 AS TEXT), $15, CAST($16 AS TIMESTAMPTZ), CAST($17 AS TIMESTAMPTZ), CAST($18 AS TIMESTAMPTZ), CAST($18 AS TIMESTAMPTZ))
+                    ON CONFLICT (tenant_id, (COALESCE(organization_id, '')), rule_no) WHERE deleted_at IS NULL DO UPDATE SET
+                        priority = EXCLUDED.priority,
+                        purchase_type = EXCLUDED.purchase_type,
+                        country_code = EXCLUDED.country_code,
+                        currency_code = EXCLUDED.currency_code,
+                        client_platform = EXCLUDED.client_platform,
+                        amount_min = EXCLUDED.amount_min,
+                        amount_max = EXCLUDED.amount_max,
+                        user_segment = EXCLUDED.user_segment,
+                        risk_level = EXCLUDED.risk_level,
+                        channel_id = EXCLUDED.channel_id,
+                        status = EXCLUDED.status,
+                        starts_at = EXCLUDED.starts_at,
+                        ends_at = EXCLUDED.ends_at,
+                        updated_at = EXCLUDED.updated_at
+                    RETURNING id, rule_no, priority, purchase_type, country_code, currency_code, client_platform,
+                              CAST(amount_min AS BIGINT)::TEXT AS amount_min,
+                              CAST(amount_max AS BIGINT)::TEXT AS amount_max,
+                              user_segment, risk_level, channel_id, status, starts_at, ends_at
+                    "#,
+                )
+                .bind(&id)
+                .bind(&payload.tenant_id)
+                .bind(organization_id)
+                .bind(&payload.rule_no)
+                .bind(payload.priority)
+                .bind(payload.purchase_type.as_deref())
+                .bind(payload.country_code.as_deref())
+                .bind(payload.currency_code.as_deref())
+                .bind(payload.client_platform.as_deref())
+                .bind(payload.amount_min.as_deref())
+                .bind(payload.amount_max.as_deref())
+                .bind(payload.user_segment.as_deref())
+                .bind(payload.risk_level.as_deref())
+                .bind(&payload.channel_id)
+                .bind(&payload.status)
+                .bind(payload.starts_at.as_deref())
+                .bind(payload.ends_at.as_deref())
+                .bind(&now)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|error| CommerceServiceError::storage(format!("failed to upsert route rule: {error}")))?
+            };
             Ok(map_route_rule_pg(&row))
         })
     }
@@ -2058,12 +2117,9 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             };
             let domain =
                 sdkwork_payment_repository_sqlx::upsert_notify_domain_postgres(&self.pool, command)
-                    .await
-                    .map_err(|error| {
-                        CommerceServiceError::storage(format!(
-                            "failed to upsert notify domain: {error:?}"
-                        ))
-                    })?;
+                    // Propagate the typed error: a validation failure must stay
+                    // a 400 and a conflict a 409, not collapse into a 500.
+                    .await?;
             serde_json::to_value(domain).map_err(|error| {
                 CommerceServiceError::storage(format!("notify domain json: {error:?}"))
             })
@@ -2091,11 +2147,14 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
         scope: BackendTenantScope,
     ) -> CommerceBackendPaymentAdminFuture<'a, serde_json::Value> {
         Box::pin(async move {
-            let setting = sdkwork_payment_repository_sqlx::load_payment_domain_setting_postgres(
-                &self.pool,
-                &scope.tenant_id,
-                scope.organization_id.as_deref(),
-            )
+            // The admin surface must see an inactive row too; checkout uses the
+            // active-only resolver separately.
+            let setting =
+                sdkwork_payment_repository_sqlx::load_payment_domain_setting_for_admin_postgres(
+                    &self.pool,
+                    &scope.tenant_id,
+                    scope.organization_id.as_deref(),
+                )
             .await
             .map_err(|error| {
                 CommerceServiceError::storage(format!(
@@ -2127,12 +2186,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             let setting = sdkwork_payment_repository_sqlx::upsert_payment_domain_setting_postgres(
                 &self.pool, command,
             )
-            .await
-            .map_err(|error| {
-                CommerceServiceError::storage(format!(
-                    "failed to upsert payment domain setting: {error:?}"
-                ))
-            })?;
+            .await?;
             serde_json::to_value(setting).map_err(|error| {
                 CommerceServiceError::storage(format!("payment domain setting json: {error:?}"))
             })
@@ -2169,12 +2223,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 &scope.tenant_id,
                 enabled,
             )
-            .await
-            .map_err(|error| {
-                CommerceServiceError::storage(format!(
-                    "failed to update cashier token setting: {error:?}"
-                ))
-            })?;
+            .await?;
             serde_json::to_value(view).map_err(|error| {
                 CommerceServiceError::storage(format!(
                     "cashier token setting update json: {error:?}"
@@ -2195,12 +2244,9 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 &rotated_by,
                 expected_epoch,
             )
-            .await
-            .map_err(|error| {
-                CommerceServiceError::storage(format!(
-                    "failed to rotate cashier token setting: {error:?}"
-                ))
-            })?;
+            // A stale `expectedEpoch` is a conflict; keep it a 409 instead of
+            // turning the concurrent-rotation signal into a generic 500.
+            .await?;
             serde_json::to_value(view).map_err(|error| {
                 CommerceServiceError::storage(format!(
                     "cashier token setting rotation json: {error:?}"

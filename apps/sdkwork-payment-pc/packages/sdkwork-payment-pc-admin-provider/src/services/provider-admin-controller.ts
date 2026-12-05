@@ -473,15 +473,22 @@ export function createPaymentProviderAdminController(
       });
     },
 
-    /** Decrypts and returns the account's active credentials for display,
-     *  copy, and download in the admin workspace. */
-    async readProviderAccountCredentials(id) {
+    /**
+     * Reads the account's masked credential previews (`****` + last four).
+     *
+     * The backend intentionally never returns plaintext here, so these values
+     * are display-only: they tell the operator which credential version is
+     * installed. `toMaskedPreview` keeps the mask even if an older backend
+     * still answered with plaintext, so a mixed-version deployment can never
+     * turn the edit form into a plaintext echo.
+     */
+    async readProviderAccountCredentialPreviews(id) {
       const response = await service.providerAccounts.credentials.retrieve(id);
       return {
         providerAccountId: String(response.providerAccountId ?? id),
-        primarySecret: response.primarySecret ?? "",
-        webhookSecret: response.webhookSecret ?? "",
-        certificate: response.certificate ?? "",
+        primarySecretPreview: toMaskedPreview(response.primarySecret),
+        webhookSecretPreview: toMaskedPreview(response.webhookSecret),
+        certificatePreview: toMaskedPreview(response.certificate),
       };
     },
 
@@ -535,4 +542,24 @@ export function createPaymentProviderAdminController(
 
 function paymentCommandIdempotencyKey(prefix: string): string {
   return `${prefix}-${uuid()}`;
+}
+
+/**
+ * Normalizes a credential-read value into a masked preview.
+ *
+ * The contract already returns `****` + last four, but the UI must never rely
+ * on that alone: if a server version ever returned plaintext, echoing it into
+ * the edit form and saving would replace the credential with a truncated
+ * value. Masking locally makes the failure mode safe in every direction.
+ */
+function toMaskedPreview(value: unknown): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text) {
+    return "";
+  }
+  if (text.startsWith("****")) {
+    return text;
+  }
+  const tail = Array.from(text).slice(-4).join("");
+  return `****${tail}`;
 }

@@ -62,7 +62,7 @@ import type {
   PaymentProviderCode,
   PaymentProviderEnvironment,
   PaymentProviderAccountStatus,
-  ProviderAccountCredentialsView,
+  ProviderAccountCredentialPreviews,
 } from "../types/provider-admin-types";
 import { generateCredentials } from "../services/credential-generator";
 
@@ -116,11 +116,12 @@ export interface ProviderAccountFormProps {
   mode: "create" | "update";
   partnerAccountOptions?: readonly PaymentProviderAccountView[];
   /**
-   * Loads the account's saved credentials (decrypted server-side) so the edit
-   * dialog can display, copy, and download them. Only wired in update mode;
-   * create mode has nothing to load.
+   * Loads the account's masked credential previews (`****` + last four) so the
+   * edit form can show which credential version is installed. Only wired in
+   * update mode; create mode has nothing to load. The previews are display-only
+   * and are never copied into the editable secret fields.
    */
-  readCredentials?(): Promise<ProviderAccountCredentialsView>;
+  readCredentialPreviews?(): Promise<ProviderAccountCredentialPreviews>;
   /**
    * Base-data options resolved by the host app (served by the
    * sdkwork-appbase base-data capability). When empty or omitted the
@@ -220,6 +221,11 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
   const [generating, setGenerating] = React.useState<"primarySecret" | "webhookSecret" | "certificate" | "all" | null>(null);
   /** Which field was last copied (drives the transient "Copied!" label). */
   const [copiedField, setCopiedField] = React.useState<"primarySecret" | "webhookSecret" | "certificate" | null>(null);
+  /** Display-only masked previews of the installed credentials. Kept apart
+   *  from `state` on purpose: a preview must never be submitted as a value. */
+  const [credentialPreviews, setCredentialPreviews] = React.useState<
+    Pick<ProviderAccountCredentialPreviews, "primarySecretPreview" | "webhookSecretPreview" | "certificatePreview">
+  >({ primarySecretPreview: "", webhookSecretPreview: "", certificatePreview: "" });
 
   function clearInvalid(field: string) {
     setInvalidFields((prev) =>
@@ -231,31 +237,37 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
     setInvalidFields((prev) => Array.from(new Set([...prev, ...fields])));
   }
 
-  // Edit mode: load the saved credential values (decrypted server-side) so the
-  // operator sees exactly what is configured and can copy or download it.
+  // The loader identity changes on every parent render; read it through a ref
+  // so a workspace re-render does not refetch (and re-render) the previews.
+  const readPreviewsRef = React.useRef(props.readCredentialPreviews);
+  readPreviewsRef.current = props.readCredentialPreviews;
+
+  // Edit mode: load masked previews of the installed credentials. They are
+  // display-only — the backend contract never returns plaintext, and echoing a
+  // preview into the editable fields would overwrite the real secret with the
+  // mask on save.
   React.useEffect(() => {
-    if (props.mode !== "update" || !props.initial?.id || !props.readCredentials) {
+    if (props.mode !== "update" || !props.initial?.id || !readPreviewsRef.current) {
       return;
     }
     let cancelled = false;
-    void props.readCredentials()
-      .then((credentials) => {
+    void readPreviewsRef.current()
+      .then((previews) => {
         if (cancelled) return;
-        setState((prev) => ({
-          ...prev,
-          primarySecret: credentials.primarySecret ?? "",
-          webhookSecret: credentials.webhookSecret ?? "",
-          certificate: credentials.certificate ?? "",
-        }));
+        setCredentialPreviews({
+          primarySecretPreview: previews.primarySecretPreview ?? "",
+          webhookSecretPreview: previews.webhookSecretPreview ?? "",
+          certificatePreview: previews.certificatePreview ?? "",
+        });
       })
       .catch(() => {
-        // Credential load failures surface through the workspace error toast;
-        // keep the fields blank so the operator can still edit other values.
+        // Preview load failures only cost the "installed" hint; the write-only
+        // fields still work, so degrade silently instead of blocking the form.
       });
     return () => {
       cancelled = true;
     };
-  }, [props.mode, props.initial?.id, props.readCredentials]);
+  }, [props.mode, props.initial?.id]);
 
   function copyToClipboard(field: "primarySecret" | "webhookSecret" | "certificate", value: string) {
     if (!value) return;
@@ -427,7 +439,9 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
           ...(state.webhookSecret.trim() ? { webhookSecret: state.webhookSecret.trim() } : {}),
           ...(state.certificate.trim() ? { certificate: state.certificate.trim() } : {}),
           capabilities,
-          status: state.status,
+          // A fresh account always starts inactive; activation is the
+          // readiness-gated step, not part of creation.
+          status: "inactive",
           metadata,
         };
         await props.onSubmit(draft);
@@ -643,25 +657,34 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
             </SelectContent>
           </Select>
         </AdminFieldLabel>
-        <AdminFieldLabel label="Status" htmlFor="provider-status">
-          <Select
-            value={state.status}
-            onValueChange={(value) =>
-              update("status", value as PaymentProviderAccountStatus)
-            }
+        {/* A new account is always created inactive: activation runs the
+            readiness gate, so the create form must not offer a shortcut that
+            puts an untested account straight into live routing. */}
+        {!isCreate ? (
+          <AdminFieldLabel
+            label="Status"
+            htmlFor="provider-status"
+            hint={t("Activating from the editor runs the same readiness check as the row Enable action.")}
           >
-            <SelectTrigger id="provider-status">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {STATUS_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </AdminFieldLabel>
+            <Select
+              value={state.status}
+              onValueChange={(value) =>
+                update("status", value as PaymentProviderAccountStatus)
+              }
+            >
+              <SelectTrigger id="provider-status">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {STATUS_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </AdminFieldLabel>
+        ) : null}
         <BaseDataSelectField
           id="provider-country-code"
           label="Country Code"
@@ -894,6 +917,9 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
               }`}
               autoComplete="new-password"
             />
+            <CredentialPreviewLine
+              preview={credentialPreviews.primarySecretPreview}
+            />
             <div className="flex items-center justify-between gap-2">
               <PemFilePicker
                 maxBytes={MAX_SECRET_FILE_BYTES}
@@ -908,7 +934,7 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
                   className="text-xs underline underline-offset-2"
                   onClick={() => copyToClipboard("primarySecret", state.primarySecret)}
                   disabled={!state.primarySecret || submitting || generating !== null}
-                  title="Copy the saved credential value"
+                  title={t("Copy the entered value")}
                 >
                   {copiedField === "primarySecret" ? t("Copied!") : t("Copy")}
                 </Button>
@@ -944,6 +970,9 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
                 className="resize-y font-mono"
                 autoComplete="new-password"
               />
+              <CredentialPreviewLine
+                preview={credentialPreviews.webhookSecretPreview}
+              />
               <div className="flex items-center justify-between gap-2">
                 <PemFilePicker
                   maxBytes={MAX_SECRET_FILE_BYTES}
@@ -958,7 +987,7 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
                     className="text-xs underline underline-offset-2"
                     onClick={() => copyToClipboard("webhookSecret", state.webhookSecret)}
                     disabled={!state.webhookSecret || submitting || generating !== null}
-                    title="Copy the saved secret value"
+                    title={t("Copy the entered value")}
                   >
                     {copiedField === "webhookSecret" ? t("Copied!") : t("Copy")}
                   </Button>
@@ -1003,6 +1032,9 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
                 className="resize-y font-mono"
                 autoComplete="new-password"
               />
+              <CredentialPreviewLine
+                preview={credentialPreviews.certificatePreview}
+              />
               <div className="flex items-center justify-between gap-2">
                 <PemFilePicker
                   maxBytes={MAX_CERTIFICATE_FILE_BYTES}
@@ -1017,7 +1049,7 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
                     className="text-xs underline underline-offset-2"
                     onClick={() => copyToClipboard("certificate", state.certificate)}
                     disabled={!state.certificate || submitting || generating !== null}
-                    title="Copy the saved certificate value"
+                    title={t("Copy the entered value")}
                   >
                     {copiedField === "certificate" ? t("Copied!") : t("Copy")}
                   </Button>
@@ -1057,7 +1089,7 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
                 "Legacy credential reference detected. Saving a replacement migrates it to encrypted database storage.",
               )
             : t(
-                "Credential values are encrypted before database persistence and can be viewed, copied, and downloaded here by operators with credential management access.",
+                "Credential values are write-only: they are encrypted before database persistence and never returned in plaintext. The installed version is shown only as a masked preview, and saving a replacement overwrites it.",
               )}
         </p>
         {showWeChatFields ? (
@@ -1149,6 +1181,32 @@ export function certificateLabel(
       : "WeChat Pay Public Key";
   }
   return "Certificate";
+}
+
+/**
+ * Read-only "installed credential" hint shown under a write-only field.
+ *
+ * The credential-read endpoint answers with `****` + last four only, so this
+ * line is how an operator confirms which credential version is installed. It is
+ * deliberately not an input: a preview must never be editable or submittable.
+ */
+function CredentialPreviewLine({ preview }: { preview: string }) {
+  const phrases = usePaymentAdminMessages().legacy.phrases;
+  const t = (key: string) => phrases[key] ?? key;
+  if (!preview) {
+    return null;
+  }
+  return (
+    <p
+      className="mt-1 flex flex-wrap items-center gap-1 text-xs text-[var(--sdk-color-text-secondary)]"
+      data-slot="credential-preview"
+    >
+      <span>{t("Installed version:")}</span>
+      <code className="rounded bg-[var(--sdk-color-bg-subtle)] px-1 font-mono text-[var(--sdk-color-text-primary)]">
+        {preview}
+      </code>
+    </p>
+  );
 }
 
 /** One-line explanation under each credential field label, rendered through

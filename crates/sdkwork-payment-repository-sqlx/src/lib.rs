@@ -84,8 +84,9 @@ pub use payment_attempt_context::{
 };
 pub use payment_domain_setting::{
     build_payment_domain_base_url, default_payment_domain_setting_view,
-    load_payment_domain_setting_postgres, resolve_h5_cashier_base_url_postgres,
-    upsert_payment_domain_setting_postgres, PaymentDomainSettingView,
+    load_payment_domain_setting_for_admin_postgres, load_payment_domain_setting_postgres,
+    resolve_h5_cashier_base_url_postgres, upsert_payment_domain_setting_postgres,
+    PaymentDomainSettingView,
     UpsertPaymentDomainSettingCommand, CASHIER_URL_TEMPLATE_SUFFIX,
 };
 pub use payment_event::{

@@ -276,6 +276,31 @@ async fn load_payment_domain_setting_for_scope_postgres(
     Ok(row.as_ref().map(payment_domain_setting_from_row))
 }
 
+/// Loads the settings row for the admin console.
+///
+/// Checkout only ever sees active rows, but the admin surface must also show a
+/// row an operator saved as inactive — otherwise disabling the H5 domain makes
+/// the saved configuration disappear from the UI, and it can never be
+/// re-enabled. Resolution: the exact-scope row regardless of status first, then
+/// the active-scope fallback so an inherited platform default stays visible
+/// when the organization has no row of its own.
+pub async fn load_payment_domain_setting_for_admin_postgres(
+    pool: &Pool<Postgres>,
+    tenant_id: &str,
+    organization_id: Option<&str>,
+) -> Result<Option<PaymentDomainSettingView>, CommerceServiceError> {
+    let organization_bind = organization_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(PLATFORM_ORGANIZATION_ID);
+    if let Some(exact) =
+        load_payment_domain_setting_for_scope_postgres(pool, tenant_id, organization_bind).await?
+    {
+        return Ok(Some(exact));
+    }
+    load_payment_domain_setting_postgres(pool, tenant_id, organization_id).await
+}
+
 fn validate_payment_domain_setting(
     protocol: &str,
     hostname: &str,

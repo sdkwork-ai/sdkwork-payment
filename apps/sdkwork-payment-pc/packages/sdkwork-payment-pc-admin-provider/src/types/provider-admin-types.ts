@@ -115,11 +115,22 @@ export interface PaymentSubMerchantView {
   readonly updatedAt: string;
 }
 
-export interface ProviderAccountCredentialsView {
+/**
+ * Masked previews of an account's installed credentials.
+ *
+ * The backend credential-read endpoint never returns plaintext: it answers
+ * with `****` + the last four characters so an operator can confirm which
+ * credential version is installed. Replacement happens only through the
+ * rotate command with newly typed values, so these previews MUST NOT be
+ * copied into an editable secret field or sent back in a write payload — doing
+ * so would overwrite the real secret with the mask.
+ */
+export interface ProviderAccountCredentialPreviews {
   readonly providerAccountId: string;
-  readonly primarySecret?: string;
-  readonly webhookSecret?: string;
-  readonly certificate?: string;
+  /** `****` + last four characters; empty when unset. Never plaintext. */
+  readonly primarySecretPreview: string;
+  readonly webhookSecretPreview: string;
+  readonly certificatePreview: string;
 }
 
 export interface PaymentProviderAccountTestResult {
@@ -249,7 +260,7 @@ export interface PaymentProviderAdminController {
   deleteProviderAccount(id: string): Promise<void>;
   testProviderAccount(id: string, options?: PaymentProviderAccountTestOptions): Promise<PaymentProviderAccountTestResult>;
   rotateProviderAccountCredentials(id: string, draft: PaymentCredentialRotateDraft): Promise<PaymentProviderAccountView>;
-  readProviderAccountCredentials(id: string): Promise<ProviderAccountCredentialsView>;
+  readProviderAccountCredentialPreviews(id: string): Promise<ProviderAccountCredentialPreviews>;
   createSubMerchant(draft: PaymentSubMerchantDraft): Promise<PaymentSubMerchantView>;
   updateSubMerchant(id: string, draft: PaymentSubMerchantUpdateDraft): Promise<PaymentSubMerchantView>;
   deleteSubMerchant(id: string): Promise<void>;

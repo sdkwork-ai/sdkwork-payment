@@ -281,30 +281,69 @@ describe("ProviderAccountForm credential generation", () => {
     ).toBeInTheDocument();
   });
 
-  it("echoes the saved credentials back in edit mode", async () => {
-    const readCredentials = vi.fn(async () => ({
+  it("shows masked credential previews without echoing them into the write-only fields", async () => {
+    const readCredentialPreviews = vi.fn(async () => ({
       providerAccountId: "provider-1",
-      primarySecret: "sk_test_saved_secret",
-      webhookSecret: "whsec_saved_secret",
-      certificate: "-----BEGIN PUBLIC KEY-----\nsaved\n-----END PUBLIC KEY-----",
+      primarySecretPreview: "****3456",
+      webhookSecretPreview: "****cdef",
+      certificatePreview: "****beef",
     }));
     render(
       <ProviderAccountForm
         mode="update"
         initial={{ id: "provider-1", providerCode: "stripe" } as never}
-        readCredentials={readCredentials}
+        readCredentialPreviews={readCredentialPreviews}
         onCancel={vi.fn()}
         onSubmit={vi.fn()}
       />,
     );
     openSection(/Credentials/i);
 
-    await waitFor(() => {
-      const primarySecret = screen.getByLabelText(/Stripe Secret Key/i) as HTMLTextAreaElement;
-      expect(primarySecret.value).toBe("sk_test_saved_secret");
-    });
+    expect(await screen.findByText("****3456")).toBeInTheDocument();
+    expect(screen.getByText("****cdef")).toBeInTheDocument();
+    // The secret fields stay empty: the API returns a mask, not plaintext, and
+    // prefilling it would overwrite the real credential on the next save.
+    const primarySecret = screen.getByLabelText(/Stripe Secret Key/i) as HTMLTextAreaElement;
+    expect(primarySecret.value).toBe("");
     const webhookSecret = screen.getByLabelText(/Stripe Webhook Signing Secret/i) as HTMLTextAreaElement;
-    expect(webhookSecret.value).toBe("whsec_saved_secret");
-    expect(readCredentials).toHaveBeenCalledTimes(1);
+    expect(webhookSecret.value).toBe("");
+    expect(readCredentialPreviews).toHaveBeenCalledTimes(1);
+  });
+
+  it("never submits the installed-credential preview as a replacement value", async () => {
+    const onSubmit = vi.fn();
+    render(
+      <ProviderAccountForm
+        mode="update"
+        initial={{
+          id: "provider-1",
+          providerCode: "stripe",
+          merchantId: "merchant_1",
+          accountMode: "direct",
+          environment: "sandbox",
+          countryCode: "CN",
+          settlementCurrency: "CNY",
+          status: "inactive",
+        } as never}
+        readCredentialPreviews={async () => ({
+          providerAccountId: "provider-1",
+          primarySecretPreview: "****3456",
+          webhookSecretPreview: "****cdef",
+          certificatePreview: "",
+        })}
+        onCancel={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    openSection(/Credentials/i);
+    expect(await screen.findByText("****3456")).toBeInTheDocument();
+
+    fireEvent.submit(screen.getByRole("form", { name: /Provider account form/i }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const draft = onSubmit.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(draft).not.toHaveProperty("primarySecret");
+    expect(draft).not.toHaveProperty("webhookSecret");
+    expect(draft).not.toHaveProperty("certificate");
   });
 });

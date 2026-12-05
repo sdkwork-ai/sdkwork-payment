@@ -69,11 +69,11 @@ function createControllerMock(account: PaymentProviderAccountView): ControllerMo
     deleteProviderAccount: async () => undefined,
     testProviderAccount,
     rotateProviderAccountCredentials: async () => account,
-    readProviderAccountCredentials: async () => ({
+    readProviderAccountCredentialPreviews: async () => ({
       providerAccountId: account.id,
-      primarySecret: "sk_test_saved",
-      webhookSecret: "whsec_saved",
-      certificate: "",
+      primarySecretPreview: "****3456",
+      webhookSecretPreview: "****cdef",
+      certificatePreview: "",
     }),
     createSubMerchant: async () => ({ id: "merchant-1" }) as never,
     updateSubMerchant: async () => ({ id: "merchant-1" }) as never,
@@ -185,7 +185,7 @@ describe("PaymentProviderAdminWorkspace status toggle", () => {
 });
 
 describe("PaymentProviderAdminWorkspace credential replacement", () => {
-  it("echoes saved credentials and generates a key from the link button", async () => {
+  it("shows the installed credential preview and generates a key from the link button", async () => {
     const { controller } = createControllerMock(sandboxAccount);
     render(
       <PaymentProviderAdminWorkspace controller={controller} capabilities={capabilities} />,
@@ -194,11 +194,15 @@ describe("PaymentProviderAdminWorkspace credential replacement", () => {
     fireEvent.click(screen.getByRole("button", { name: "Replace credentials" }));
     const dialog = await screen.findByRole("dialog");
 
-    // Saved credentials are loaded into the rotate form for comparison.
+    // The installed version is shown as a masked preview, never as plaintext.
     await waitFor(() => {
-      const primarySecret = within(dialog).getByLabelText(/Stripe Secret Key/i) as HTMLTextAreaElement;
-      expect(primarySecret.value).toBe("sk_test_saved");
+      expect(within(dialog).getByText("****3456")).toBeInTheDocument();
     });
+    expect(within(dialog).getByText("****cdef")).toBeInTheDocument();
+    // The replacement fields must start empty: submitting a mask would
+    // overwrite the real credential with "****3456".
+    const primarySecret = within(dialog).getByLabelText(/Stripe Secret Key/i) as HTMLTextAreaElement;
+    expect(primarySecret.value).toBe("");
 
     // Copy/Generate link buttons align under each credential textarea.
     expect(within(dialog).getAllByRole("button", { name: "Copy" })).toHaveLength(3);

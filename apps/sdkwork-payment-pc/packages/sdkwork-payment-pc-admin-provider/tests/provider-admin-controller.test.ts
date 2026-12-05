@@ -64,12 +64,19 @@ function createBackendService() {
     testedAt: "2026-07-31T00:00:00.000Z",
   }));
   const providerAccountsRotate = vi.fn(async (..._args: unknown[]) => providerAccount);
+  const providerAccountsCredentialRetrieve = vi.fn(async (..._args: unknown[]) => ({
+    providerAccountId: providerAccount.id,
+    primarySecret: "****3456",
+    webhookSecret: "****cdef",
+    certificate: "",
+  }));
   const subMerchantsCreate = vi.fn(async (..._args: unknown[]) => subMerchant);
   const subMerchantsUpdate = vi.fn(async (..._args: unknown[]) => subMerchant);
 
   return {
     calls: {
       providerAccountsCreate,
+      providerAccountsCredentialRetrieve,
       providerAccountsDelete,
       providerAccountsList,
       providerAccountsRotate,
@@ -86,7 +93,10 @@ function createBackendService() {
         update: providerAccountsUpdate,
         delete: providerAccountsDelete,
         test: providerAccountsTest,
-        credentials: { rotate: providerAccountsRotate },
+        credentials: {
+          rotate: providerAccountsRotate,
+          retrieve: providerAccountsCredentialRetrieve,
+        },
       },
       subMerchants: {
         list: subMerchantsList,
@@ -209,5 +219,24 @@ describe("payment provider admin controller", () => {
     await controller.deleteProviderAccount(providerAccount.id);
 
     expect(controller.getState().selectedProviderAccount).toBeUndefined();
+  });
+
+  it("keeps credential reads masked even if a backend answers with plaintext", async () => {
+    const { calls, service } = createBackendService();
+    calls.providerAccountsCredentialRetrieve.mockResolvedValueOnce({
+      providerAccountId: providerAccount.id,
+      primarySecret: "sk_live_abcdef123456",
+      webhookSecret: "whsec_zzzz",
+      certificate: "",
+    });
+    const controller = createPaymentProviderAdminController({ service });
+
+    const previews = await controller.readProviderAccountCredentialPreviews(providerAccount.id);
+
+    // The UI may only ever display a mask: echoing plaintext back into the edit
+    // form is what caused credentials to be overwritten by a truncated value.
+    expect(previews.primarySecretPreview).toBe("****3456");
+    expect(previews.webhookSecretPreview).toBe("****zzzz");
+    expect(previews.certificatePreview).toBe("");
   });
 });
