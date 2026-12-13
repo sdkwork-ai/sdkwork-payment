@@ -102,7 +102,7 @@ pub async fn rotate_provider_credentials_in_transaction(
             .bind(tenant_id).bind(provider_account_id).bind(kind)
             .execute(&mut **transaction).await.map_err(store_error)?;
         sqlx::query("INSERT INTO commerce_payment_provider_credential (id, tenant_id, organization_id, provider_account_id, credential_kind, ciphertext, encryption_key_id, encryption_algorithm, fingerprint_sha256, status, version) VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9, 'active', $10)")
-            .bind(uuid::Uuid::new_v4().to_string()).bind(tenant_id).bind(organization_id)
+            .bind(crate::entity_identity::next_snowflake_id()).bind(tenant_id).bind(organization_id)
             .bind(provider_account_id).bind(kind).bind(envelope.ciphertext)
             .bind(envelope.encryption_key_id).bind(envelope.encryption_algorithm)
             .bind(envelope.fingerprint_sha256).bind(version)

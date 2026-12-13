@@ -567,7 +567,7 @@ async fn insert_reconciliation_mismatch(
         ON CONFLICT DO NOTHING
         "#,
     )
-    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(crate::entity_identity::next_snowflake_id())
     .bind(&run.tenant_id)
     .bind(
         run.organization_id

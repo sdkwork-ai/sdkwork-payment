@@ -42,7 +42,7 @@ pub async fn record_admin_audit_event_in_transaction(
          (id, tenant_id, organization_id, actor_user_id, action, resource_type, resource_id, request_no, detail) \
          VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, CAST($7 AS TEXT), $8, CAST($9 AS JSONB))",
     )
-    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(crate::entity_identity::next_snowflake_id())
     .bind(event.tenant_id)
     .bind(organization_id_or_platform(event.organization_id))
     .bind(event.actor_user_id)

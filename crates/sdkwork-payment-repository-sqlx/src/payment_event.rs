@@ -84,7 +84,7 @@ pub async fn insert_payment_event(
              CAST($13 AS BIGINT), $14, $15, $16, CAST($17 AS JSONB), CAST($18 AS TIMESTAMPTZ))
         "#,
     )
-    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(crate::entity_identity::next_snowflake_id())
     .bind(event.tenant_id)
     .bind(&organization_id)
     .bind(event.payment_intent_id)

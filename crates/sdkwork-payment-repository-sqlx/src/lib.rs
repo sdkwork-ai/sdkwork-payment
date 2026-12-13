@@ -1,5 +1,6 @@
 mod admin_audit;
 pub mod cashier_link;
+mod entity_identity;
 pub mod cashier_token;
 pub mod cashier_token_setting;
 mod checkout_scene_policy;
