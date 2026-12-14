@@ -13,8 +13,7 @@
   "dependencies": {
     "@sdkwork/payment-pc-core": "workspace:*",
     "@sdkwork/payment-pc-payment": "workspace:*",
-    "@sdkwork/payment-service": "workspace:*",
-    "react": "catalog:"
+    "@sdkwork/payment-service": "workspace:*"
   },
   "peerDependencies": {
     "react": ">=18.2.0 <20.0.0",
