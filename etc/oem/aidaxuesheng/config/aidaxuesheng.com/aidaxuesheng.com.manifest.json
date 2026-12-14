@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.oem.surface-config-set",
+  "oem": {
+    "key": "aidaxuesheng",
+    "domain": "aidaxuesheng.com",
+    "bindingSha256": "aa1e02f375b29f4662fa2a18fc4321ad25a0e744fff612b41c07f9ead88bbe7f",
+    "bindingPath": "etc/oem/aidaxuesheng/oem.json"
+  },
+  "files": [
+    {
+      "file": "aidaxuesheng.com.sdkwork-payment-pc.cloud.demo.env",
+      "format": "vite",
+      "profileId": "cloud.demo",
+      "runtimeTarget": "browser",
+      "sha256": "e327e6d503d38bdae4623a2ee5c7bc4d741213cfab746113d04898154da518ba",
+      "surfaceId": "sdkwork-payment-pc"
+    },
+    {
+      "file": "aidaxuesheng.com.sdkwork-payment-pc.cloud.development.env",
+      "format": "vite",
+      "profileId": "cloud.development",
+      "runtimeTarget": "browser",
+      "sha256": "67a9ff2c9a3d00f27315ebb55461848a78ce81916d0968b8a67ee7bc1b19f949",
+      "surfaceId": "sdkwork-payment-pc"
+    },
+    {
+      "file": "aidaxuesheng.com.sdkwork-payment-pc.cloud.production.env",
+      "format": "vite",
+      "profileId": "cloud.production",
+      "runtimeTarget": "browser",
+      "sha256": "45a552d98c7831278259d4c8e9b8b4ae59c2f7d542c361508b081c138ee16ded",
+      "surfaceId": "sdkwork-payment-pc"
+    },
+    {
+      "file": "aidaxuesheng.com.sdkwork-payment-pc.cloud.staging.env",
+      "format": "vite",
+      "profileId": "cloud.staging",
+      "runtimeTarget": "browser",
+      "sha256": "0ef59279a4bc90d1e1d69ef6c88a7105897a2a743dc3174c870b06c245cb983b",
+      "surfaceId": "sdkwork-payment-pc"
+    },
+    {
+      "file": "aidaxuesheng.com.sdkwork-payment-pc.cloud.test.env",
+      "format": "vite",
+      "profileId": "cloud.test",
+      "runtimeTarget": "browser",
+      "sha256": "ad8f7a93603c19f1ab9728c0571ce6b08cce7315d47617017a53d2a0fe5aed8e",
+      "surfaceId": "sdkwork-payment-pc"
+    },
+    {
+      "file": "aidaxuesheng.com.sdkwork-payment-pc.standalone.demo.env",
+      "format": "vite",
+      "profileId": "standalone.demo",
+      "runtimeTarget": "browser",
+      "sha256": "c345c059ed882c7da23807678b17d1181fd1a8ace95cc9e82077775d50d1c891",
+      "surfaceId": "sdkwork-payment-pc"
+    },
+    {
+      "file": "aidaxuesheng.com.sdkwork-payment-pc.standalone.development.env",
+      "format": "vite",
+      "profileId": "standalone.development",
+      "runtimeTarget": "browser",
+      "sha256": "f4e056b2ec367d44fd60c2fb54c737f2821cfc4512034539fc3955588db8559b",
+      "surfaceId": "sdkwork-payment-pc"
+    },
+    {
+      "file": "aidaxuesheng.com.sdkwork-payment-pc.standalone.production.env",
+      "format": "vite",
+      "profileId": "standalone.production",
+      "runtimeTarget": "browser",
+      "sha256": "33d585d13d560164d9fee9978d9ad27e93714bd8b2512aa161e428ec48e35e31",
+      "surfaceId": "sdkwork-payment-pc"
+    },
+    {
+      "file": "aidaxuesheng.com.sdkwork-payment-pc.standalone.staging.env",
+      "format": "vite",
+      "profileId": "standalone.staging",
+      "runtimeTarget": "browser",
+      "sha256": "26edf6afde77906365e3b6dd7a2dcc1a7407c513762b0fce106c62b5a8d4276a",
+      "surfaceId": "sdkwork-payment-pc"
+    },
+    {
+      "file": "aidaxuesheng.com.sdkwork-payment-pc.standalone.test.env",
+      "format": "vite",
+      "profileId": "standalone.test",
+      "runtimeTarget": "browser",
+      "sha256": "dba7685b9527d22dd1cf7ff64dd5f07cbb767ca870c35f64dfa1cc216bfdfdb0",
+      "surfaceId": "sdkwork-payment-pc"
+    }
+  ]
+}
