@@ -79,7 +79,7 @@ importers:
         version: 6.9.1
       '@testing-library/react':
         specifier: ^16.3.2
-        version: 16.3.2(@testing-library/dom@10.4.1)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+        version: 16.3.2(@testing-library/dom@10.4.1)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@types/node':
         specifier: ^25.5.2
         version: 25.9.4
@@ -100,16 +100,16 @@ importers:
         version: 29.1.1
       lucide-react:
         specifier: ^1.7.0
-        version: 1.7.0(react@19.2.4)
+        version: 1.7.0(react@19.3.1)
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4
       react:
-        specifier: ^19.2.4
-        version: 19.2.4
+        specifier: ^19.3.1
+        version: 19.3.1
       react-dom:
-        specifier: ^19.2.4
-        version: 19.2.4(react@19.2.4)
+        specifier: ^19.3.1
+        version: 19.3.1(react@19.3.1)
       typescript:
         specifier: ^6.0.2
         version: 6.0.3
@@ -228,10 +228,10 @@ importers:
         specifier: ^29.1.1
         version: 29.1.1
       react:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1
       react-dom:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
       typescript:
         specifier: 'catalog:'
@@ -827,10 +827,10 @@ importers:
         specifier: 'catalog:'
         version: 19.2.3(@types/react@19.2.14)
       react:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1
       react-dom:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
       typescript:
         specifier: 'catalog:'
@@ -901,10 +901,10 @@ importers:
         specifier: 'catalog:'
         version: 19.2.3(@types/react@19.2.14)
       react:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1
       react-dom:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
       typescript:
         specifier: 'catalog:'
@@ -944,10 +944,10 @@ importers:
         specifier: 'catalog:'
         version: 19.2.3(@types/react@19.2.14)
       react:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1
       react-dom:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
       typescript:
         specifier: 'catalog:'
@@ -972,7 +972,7 @@ importers:
         specifier: 'catalog:'
         version: 19.2.14
       react:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1
       typescript:
         specifier: 'catalog:'
@@ -1009,10 +1009,10 @@ importers:
         specifier: 'catalog:'
         version: 19.2.3(@types/react@19.2.14)
       react:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1
       react-dom:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
       typescript:
         specifier: 'catalog:'
@@ -1054,10 +1054,10 @@ importers:
         specifier: ^1.5.4
         version: 1.5.4
       react:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1
       react-dom:
-        specifier: 'catalog:'
+        specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
       typescript:
         specifier: 'catalog:'
@@ -6631,6 +6631,16 @@ snapshots:
       '@types/react': 19.2.14
       '@types/react-dom': 19.2.3(@types/react@19.2.14)
 
+  '@testing-library/react@16.3.2(@testing-library/dom@10.4.1)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@babel/runtime': 7.29.7
+      '@testing-library/dom': 10.4.1
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+    optionalDependencies:
+      '@types/react': 19.2.14
+      '@types/react-dom': 19.2.3(@types/react@19.2.14)
+
   '@testing-library/react@16.3.3(@testing-library/dom@10.4.1)(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@babel/runtime': 7.29.7
@@ -7785,10 +7795,6 @@ snapshots:
       react: 19.2.4
     optionalDependencies:
       '@types/react': 19.3.0
-
-  lucide-react@1.7.0(react@19.2.4):
-    dependencies:
-      react: 19.2.4
 
   lucide-react@1.7.0(react@19.3.1):
     dependencies:

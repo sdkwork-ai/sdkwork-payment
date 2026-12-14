@@ -28,8 +28,8 @@
     "@sdkwork/ui-pc-react": "workspace:*",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
-    "react": "catalog:",
-    "react-dom": "catalog:",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "catalog:",
     "qrcode": "^1.5.4",
     "@types/qrcode": "^1.5.5"
