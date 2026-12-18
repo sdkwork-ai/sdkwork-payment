@@ -12,7 +12,8 @@ pub use owner_payment::{
     PayOwnerOrderCommand, PayOwnerOrderCommandInput, PayOwnerOrderOutcome,
 };
 pub use refund::{
-    CreateOwnerRefundCommand, RefundDetailQuery, RefundListPage, RefundListQuery, RefundView,
+    CreateOwnerRefundCommand, RefundDetailQuery, RefundListPage, RefundListQuery, RefundPurpose,
+    RefundView,
 };
 
 use crate::domain::PaymentRecordItem;

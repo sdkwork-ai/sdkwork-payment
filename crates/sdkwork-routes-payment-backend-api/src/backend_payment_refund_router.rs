@@ -622,26 +622,25 @@ impl BackendRefundPool {
                     INNER JOIN commerce_payment_attempt a ON a.id = r.payment_attempt_id
                     LEFT JOIN commerce_payment_channel c ON c.id = a.channel_id
                     WHERE r.tenant_id = CAST($1 AS TEXT)
-                      AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $3 IS NULL))
-                      AND ($4::text IS NULL OR LOWER(r.status) = LOWER($4::text))
-                      AND ($5::text IS NULL OR r.order_id = CAST($5 AS TEXT))
-                      AND ($6::text IS NULL OR a.payment_intent_id = CAST($6 AS TEXT))
-                      AND ($7::text IS NULL OR (
-                            LOWER(r.refund_no) LIKE $7
-                            OR LOWER(r.order_id) LIKE $7
+                      AND r.organization_id = CAST($2 AS TEXT)
+                      AND ($3::text IS NULL OR LOWER(r.status) = LOWER($3::text))
+                      AND ($4::text IS NULL OR r.order_id = CAST($4 AS TEXT))
+                      AND ($5::text IS NULL OR a.payment_intent_id = CAST($5 AS TEXT))
+                      AND ($6::text IS NULL OR (
+                            LOWER(r.refund_no) LIKE $6
+                            OR LOWER(r.order_id) LIKE $6
                       ))
-                      AND ($8::text IS NULL OR LOWER(a.provider_code) = LOWER($8::text))
-                      AND ($9::text IS NULL OR UPPER(r.currency_code) = UPPER($9::text))
-                      AND ($10::text IS NULL OR LOWER(r.refund_reason_code) = LOWER($10::text))
-                      AND ($11::text IS NULL OR r.created_at >= CAST($11 AS TIMESTAMPTZ))
-                      AND ($12::text IS NULL OR r.created_at < CAST($12 AS TIMESTAMPTZ))
+                      AND ($7::text IS NULL OR LOWER(a.provider_code) = LOWER($7::text))
+                      AND ($8::text IS NULL OR UPPER(r.currency_code) = UPPER($8::text))
+                      AND ($9::text IS NULL OR LOWER(r.refund_reason_code) = LOWER($9::text))
+                      AND ($10::text IS NULL OR r.created_at >= CAST($10 AS TIMESTAMPTZ))
+                      AND ($11::text IS NULL OR r.created_at < CAST($11 AS TIMESTAMPTZ))
                       AND r.deleted_at IS NULL
                     ORDER BY r.created_at DESC, r.id DESC
-                    LIMIT $13 OFFSET $14
+                    LIMIT $12 OFFSET $13
                     "#,
                 )
                 .bind(&subject.tenant_id)
-                .bind(subject.organization_id.as_deref())
                 .bind(subject.organization_id.as_deref())
                 .bind(params.status.as_deref())
                 .bind(params.order_id.as_deref())
@@ -691,26 +690,25 @@ impl BackendRefundPool {
                     INNER JOIN commerce_payment_attempt a ON a.id = r.payment_attempt_id
                     LEFT JOIN commerce_payment_channel c ON c.id = a.channel_id
                     WHERE r.tenant_id = CAST($1 AS TEXT)
-                      AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $3 IS NULL))
-                      AND ($4::text IS NULL OR LOWER(r.status) = LOWER($4::text))
-                      AND ($5::text IS NULL OR r.order_id = CAST($5 AS TEXT))
-                      AND ($6::text IS NULL OR a.payment_intent_id = CAST($6 AS TEXT))
-                      AND ($7::text IS NULL OR (
-                            LOWER(r.refund_no) LIKE $7
-                            OR LOWER(r.order_id) LIKE $7
+                      AND r.organization_id = CAST($2 AS TEXT)
+                      AND ($3::text IS NULL OR LOWER(r.status) = LOWER($3::text))
+                      AND ($4::text IS NULL OR r.order_id = CAST($4 AS TEXT))
+                      AND ($5::text IS NULL OR a.payment_intent_id = CAST($5 AS TEXT))
+                      AND ($6::text IS NULL OR (
+                            LOWER(r.refund_no) LIKE $6
+                            OR LOWER(r.order_id) LIKE $6
                       ))
-                      AND ($8::text IS NULL OR LOWER(a.provider_code) = LOWER($8::text))
-                      AND ($9::text IS NULL OR UPPER(r.currency_code) = UPPER($9::text))
-                      AND ($10::text IS NULL OR LOWER(r.refund_reason_code) = LOWER($10::text))
-                      AND ($11::text IS NULL OR r.created_at >= CAST($11 AS TIMESTAMPTZ))
-                      AND ($12::text IS NULL OR r.created_at < CAST($12 AS TIMESTAMPTZ))
+                      AND ($7::text IS NULL OR LOWER(a.provider_code) = LOWER($7::text))
+                      AND ($8::text IS NULL OR UPPER(r.currency_code) = UPPER($8::text))
+                      AND ($9::text IS NULL OR LOWER(r.refund_reason_code) = LOWER($9::text))
+                      AND ($10::text IS NULL OR r.created_at >= CAST($10 AS TIMESTAMPTZ))
+                      AND ($11::text IS NULL OR r.created_at < CAST($11 AS TIMESTAMPTZ))
                       AND r.deleted_at IS NULL
                     GROUP BY UPPER(r.currency_code), LOWER(r.status),
                              LOWER(COALESCE(r.refund_reason_code, ''))
                     "#,
                 )
                 .bind(&subject.tenant_id)
-                .bind(subject.organization_id.as_deref())
                 .bind(subject.organization_id.as_deref())
                 .bind(params.status.as_deref())
                 .bind(params.order_id.as_deref())
@@ -749,13 +747,12 @@ impl BackendRefundPool {
                 INNER JOIN commerce_payment_attempt a ON a.id = r.payment_attempt_id
                 LEFT JOIN commerce_payment_channel c ON c.id = a.channel_id
                 WHERE r.id = CAST($1 AS TEXT) AND r.tenant_id = CAST($2 AS TEXT)
-                  AND ((r.organization_id = CAST($3 AS TEXT)) OR (r.organization_id = '0' AND $4 IS NULL))
+                  AND r.organization_id = CAST($3 AS TEXT)
                   AND r.deleted_at IS NULL LIMIT 1
                 "#,
             )
             .bind(refund_id)
             .bind(&subject.tenant_id)
-            .bind(subject.organization_id.as_deref())
             .bind(subject.organization_id.as_deref())
             .fetch_optional(pool)
             .await
@@ -777,7 +774,7 @@ impl BackendRefundPool {
                 FROM commerce_payment_intent i
                 INNER JOIN commerce_payment_attempt a ON a.payment_intent_id = i.id
                 WHERE i.id = CAST($1 AS TEXT) AND i.tenant_id = CAST($2 AS TEXT)
-                  AND ((i.organization_id = CAST($3 AS TEXT)) OR (i.organization_id = '0' AND $4 IS NULL))
+                  AND i.organization_id = CAST($3 AS TEXT)
                   AND LOWER(i.status) IN ('succeeded', 'refunding', 'refunded')
                   AND LOWER(a.status) = 'succeeded'
                   AND i.deleted_at IS NULL AND a.deleted_at IS NULL
@@ -786,7 +783,6 @@ impl BackendRefundPool {
             )
             .bind(payment_intent_id)
             .bind(&subject.tenant_id)
-            .bind(subject.organization_id.as_deref())
             .bind(subject.organization_id.as_deref())
             .fetch_optional(pool)
             .await

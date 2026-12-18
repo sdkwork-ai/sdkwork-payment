@@ -141,7 +141,8 @@ pub struct UpsertCheckoutScenePolicyCommand<'a> {
     pub priority: i64,
 }
 
-/// Lists the tenant's active and inactive scene rules, newest first.
+/// Lists the tenant's active and inactive scene rules, configured priority
+/// first, then newest first within the same priority.
 pub async fn list_checkout_scene_policies_postgres(
     pool: &PgPool,
     tenant_id: &str,
@@ -156,7 +157,7 @@ pub async fn list_checkout_scene_policies_postgres(
          WHERE tenant_id = CAST($1 AS TEXT) \
            AND organization_id = CAST($2 AS TEXT) \
            AND deleted_at IS NULL \
-         ORDER BY priority ASC, scene ASC, app_architecture ASC, os_family ASC, payment_method ASC \
+         ORDER BY priority ASC, created_at DESC, id DESC \
          LIMIT $3",
     )
     .bind(tenant_id)

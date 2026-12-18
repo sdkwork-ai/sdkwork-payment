@@ -3,17 +3,17 @@
 use sdkwork_contract_service::{CommerceMoney, CommerceServiceError};
 use sdkwork_payment_service::{
     CreateOwnerRefundCommand, OrderPaymentReferenceQuery, RefundDetailQuery, RefundListPage,
-    RefundListQuery, RefundView,
+    RefundListQuery, RefundPurpose, RefundView,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
-use crate::admin_audit::{record_admin_audit_event_in_transaction, AdminAuditEvent};
+use crate::admin_audit::{AdminAuditEvent, record_admin_audit_event_in_transaction};
 use crate::order_reference::{load_order_payment_reference_postgres, order_status_is_refundable};
 use crate::payment_event::{
-    insert_payment_event, PaymentEvent, PAYMENT_EVENT_SOURCE_ADMIN,
-    PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT, PAYMENT_EVENT_SOURCE_SYSTEM,
+    PAYMENT_EVENT_SOURCE_ADMIN, PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT, PAYMENT_EVENT_SOURCE_SYSTEM,
     PAYMENT_EVENT_TYPE_REFUND_CREATED, PAYMENT_EVENT_TYPE_REFUND_FAILED,
-    PAYMENT_EVENT_TYPE_REFUND_PROCESSING, PAYMENT_EVENT_TYPE_REFUND_SUCCEEDED,
+    PAYMENT_EVENT_TYPE_REFUND_PROCESSING, PAYMENT_EVENT_TYPE_REFUND_SUCCEEDED, PaymentEvent,
+    insert_payment_event,
 };
 use crate::shared::{
     current_timestamp_string, ensure_refund_idempotency_replay_matches,
@@ -31,6 +31,20 @@ pub struct RefundAdminAudit<'a> {
     /// Stable verb such as `payment_refund.create` or `payment_refund.retry`.
     pub action: &'a str,
     pub request_no: Option<&'a str>,
+}
+
+/// Evidence the order-owned dedicated team seat-shrink refund must prove before
+/// a membership/subscription entitlement order can be refunded through the
+/// partial-refund path. It is verified against the linked committed shrink
+/// receipt, obligation, frozen quote and captured payment attempt; the generic
+/// entitlement-refund rejection stays unchanged for every other refund.
+struct DedicatedSeatShrinkRefundEvidence<'a> {
+    order_id: &'a str,
+    request_no: &'a str,
+    idempotency_key: &'a str,
+    amount_minor: i64,
+    currency_code: &'a str,
+    payment_attempt_id: &'a str,
 }
 
 #[derive(Debug, Clone)]
@@ -118,11 +132,13 @@ impl PostgresCommerceRefundStore {
                 "order is not eligible for refund",
             ));
         }
+        let dedicated_evidence = dedicated_seat_shrink_evidence_from_command(&command)?;
         ensure_order_entitlement_refund_supported(
             &mut tx,
             &command.tenant_id,
             command.organization_id.as_deref(),
             &command.order_id,
+            dedicated_evidence.as_ref(),
         )
         .await?;
         if let Some(existing) = find_refund_by_idempotency_in_tx(&mut tx, &command).await? {
@@ -175,9 +191,10 @@ impl PostgresCommerceRefundStore {
             INSERT INTO commerce_refund
                 (id, tenant_id, organization_id, order_id, payment_attempt_id, refund_no,
                  amount, currency_code, status, refund_reason_code, requested_by_type,
-                 requested_by, request_no, idempotency_key, created_at, updated_at)
+                 requested_by, request_no, idempotency_key, created_at, updated_at,
+                 refund_purpose)
             VALUES
-                ($1, $2, $3, $4, $5, $6, $7::bigint, $8, 'submitted', $9, $10, $11, $12, $13, $14::timestamptz, $15::timestamptz)
+                ($1, $2, $3, $4, $5, $6, $7::bigint, $8, 'submitted', $9, $10, $11, $12, $13, $14::timestamptz, $15::timestamptz, $16)
             ON CONFLICT (id) DO NOTHING
             "#,
         )
@@ -196,6 +213,7 @@ impl PostgresCommerceRefundStore {
         .bind(&command.idempotency_key)
         .bind(&now)
         .bind(&now)
+        .bind(command.refund_purpose.as_str())
         .execute(&mut *tx)
         .await
         .map_err(|error| store_error("failed to insert refund", error))?;
@@ -728,7 +746,8 @@ impl PostgresCommerceRefundStore {
             r#"
             SELECT r.id, r.refund_no, r.order_id, r.payment_attempt_id,
                    CAST(r.amount AS BIGINT)::TEXT AS amount, r.currency_code, r.status,
-                   r.refund_reason_code, a.payment_intent_id, a.provider_code, a.out_trade_no
+                   r.refund_reason_code, r.refund_purpose, r.request_no, r.idempotency_key,
+                   a.payment_intent_id, a.provider_code, a.out_trade_no
             FROM commerce_refund r
             LEFT JOIN commerce_payment_attempt a
               ON a.id = r.payment_attempt_id
@@ -766,16 +785,36 @@ impl PostgresCommerceRefundStore {
         }
         let provider_code = optional_string_cell(&row, "provider_code");
         let out_trade_no = optional_string_cell(&row, "out_trade_no");
-        let refund_amount_minor =
-            money_to_minor_units(&stored_money_minor(&refund_amount)?)?;
+        let refund_amount_minor = money_to_minor_units(&stored_money_minor(&refund_amount)?)?;
         // Serialize the retry decision with refund creation and the other
         // retries for this order. A failed refund no longer reserves capacity,
         // so another refund may have consumed it before this retry lands; the
         // submitted|failed -> processing transition must re-check the captured
         // amount rather than trusting the original creation-time check.
         lock_order_for_refund_capacity_in_tx(&mut tx, tenant_id, &order_id).await?;
-        ensure_order_entitlement_refund_supported(&mut tx, tenant_id, organization_id, &order_id)
-            .await?;
+        let refund_purpose = string_cell(&row, "refund_purpose");
+        let row_request_no = string_cell(&row, "request_no");
+        let row_idempotency_key = string_cell(&row, "idempotency_key");
+        let dedicated_evidence = if refund_purpose == RefundPurpose::MembershipSeatShrink.as_str() {
+            Some(DedicatedSeatShrinkRefundEvidence {
+                order_id: &order_id,
+                request_no: &row_request_no,
+                idempotency_key: &row_idempotency_key,
+                amount_minor: refund_amount_minor,
+                currency_code: &refund_currency_code,
+                payment_attempt_id: &payment_attempt_id,
+            })
+        } else {
+            None
+        };
+        ensure_order_entitlement_refund_supported(
+            &mut tx,
+            tenant_id,
+            organization_id,
+            &order_id,
+            dedicated_evidence.as_ref(),
+        )
+        .await?;
         crate::shared::ensure_refund_status_transition(Some(&current_status), "processing")?;
         let captured_minor = load_captured_refund_amount_in_tx(
             &mut tx,
@@ -907,11 +946,49 @@ impl PostgresCommerceRefundStore {
     }
 }
 
+fn dedicated_seat_shrink_evidence_from_command<'a>(
+    command: &'a CreateOwnerRefundCommand,
+) -> Result<Option<DedicatedSeatShrinkRefundEvidence<'a>>, CommerceServiceError> {
+    if command.refund_purpose != RefundPurpose::MembershipSeatShrink {
+        return Ok(None);
+    }
+    let amount = command.amount.as_deref().ok_or_else(|| {
+        CommerceServiceError::validation(
+            "membership seat shrink refund requires an explicit frozen partial-refund amount",
+        )
+    })?;
+    let amount_minor = money_to_minor_units(&stored_money_minor(amount)?)?;
+    if amount_minor <= 0 {
+        return Err(CommerceServiceError::validation(
+            "membership seat shrink refund amount must be greater than zero",
+        ));
+    }
+    let payment_attempt_id = command
+        .payment_attempt_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            CommerceServiceError::conflict(
+                "membership_seat_shrink_payment_missing: a captured payment attempt is required for the dedicated partial refund",
+            )
+        })?;
+    Ok(Some(DedicatedSeatShrinkRefundEvidence {
+        order_id: &command.order_id,
+        request_no: &command.request_no,
+        idempotency_key: &command.idempotency_key,
+        amount_minor,
+        currency_code: &command.currency_code,
+        payment_attempt_id,
+    }))
+}
+
 async fn ensure_order_entitlement_refund_supported(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
     organization_id: Option<&str>,
     order_id: &str,
+    dedicated_evidence: Option<&DedicatedSeatShrinkRefundEvidence<'_>>,
 ) -> Result<(), CommerceServiceError> {
     let requires_entitlement_reversal = sqlx::query_scalar::<_, bool>(
         r#"
@@ -941,9 +1018,236 @@ async fn ensure_order_entitlement_refund_supported(
     .await
     .map_err(|error| store_error("failed to validate refund entitlement reversal", error))?
     .unwrap_or(false);
-    if requires_entitlement_reversal {
+    if !requires_entitlement_reversal {
+        return Ok(());
+    }
+    let Some(evidence) = dedicated_evidence else {
         return Err(CommerceServiceError::unsupported_capability(
             "membership and subscription refunds require an owning entitlement revoke/compensation operation",
+        ));
+    };
+    ensure_dedicated_membership_seat_shrink_refund(tx, tenant_id, organization_id, evidence).await
+}
+
+/// The only entitlement-order refund allowed through the payment partial-refund
+/// path: a refund tied to a committed team seat-shrink request, its frozen
+/// actual-paid-limited quote/obligation and the captured payment attempt.
+async fn ensure_dedicated_membership_seat_shrink_refund(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: &str,
+    organization_id: Option<&str>,
+    evidence: &DedicatedSeatShrinkRefundEvidence<'_>,
+) -> Result<(), CommerceServiceError> {
+    let row = sqlx::query(
+        r#"
+        SELECT r.id AS refund_request_id, r.status AS refund_request_status,
+               CAST(r.amount AS BIGINT) AS refund_request_amount,
+               r.currency_code AS refund_request_currency,
+               r.membership_seat_shrink_request_id AS shrink_request_id,
+               r.membership_seat_refund_obligation_id AS obligation_id,
+               s.status AS shrink_status, s.membership_shrink_id,
+               (s.membership_receipt_json IS NOT NULL) AS has_membership_receipt,
+               o.status AS obligation_status, o.source_order_id,
+               o.amount_minor AS obligation_amount_minor,
+               o.currency_code AS obligation_currency_code,
+               o.captured_amount_minor, o.captured_currency_code,
+               o.payment_attempt_id AS obligation_payment_attempt_id,
+               o.payment_method, o.provider_code, o.psp_idempotency_key,
+               q.quoted_refund_minor, q.currency_code AS quote_currency_code,
+               q.paid_amount_minor, q.prior_refunds_minor, q.refundable_before_minor,
+               q.captured_amount_minor AS quote_captured_amount_minor,
+               q.captured_currency_code AS quote_captured_currency_code,
+               q.payment_attempt_id AS quote_payment_attempt_id,
+               EXISTS (
+                   SELECT 1
+                   FROM commerce_payment_attempt pa
+                   WHERE pa.tenant_id = r.tenant_id
+                     AND pa.organization_id = r.organization_id
+                     AND pa.owner_user_id = r.owner_user_id
+                     AND pa.order_id = r.original_order_id
+                     AND pa.id = CAST($7 AS TEXT)
+                     AND pa.deleted_at IS NULL
+                     AND LOWER(COALESCE(pa.status, '')) IN ('succeeded', 'success', 'paid')
+                     AND CAST(pa.amount AS BIGINT) = o.captured_amount_minor
+                     AND pa.currency_code = CAST($6 AS TEXT)
+               ) AS payment_attempt_matches
+        FROM commerce_order_refund_request r
+        JOIN commerce_membership_seat_shrink_request s
+          ON s.tenant_id = r.tenant_id
+         AND s.organization_id = r.organization_id
+         AND s.id = r.membership_seat_shrink_request_id
+        JOIN commerce_membership_seat_refund_obligation o
+          ON o.tenant_id = r.tenant_id
+         AND o.organization_id = r.organization_id
+         AND o.id = r.membership_seat_refund_obligation_id
+        JOIN commerce_membership_seat_refund_quote_line q
+          ON q.tenant_id = o.tenant_id
+         AND q.id = o.quote_line_id
+        WHERE r.tenant_id = CAST($1 AS TEXT)
+          AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $2 IS NULL))
+          AND r.original_order_id = CAST($3 AS TEXT)
+          AND r.request_no = CAST($4 AS TEXT)
+          AND o.psp_idempotency_key = CAST($5 AS TEXT)
+          AND r.purpose = 'membership_seat_shrink'
+        LIMIT 1
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(organization_id)
+    .bind(evidence.order_id)
+    .bind(evidence.request_no)
+    .bind(evidence.idempotency_key)
+    .bind(evidence.currency_code)
+    .bind(evidence.payment_attempt_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| {
+        store_error(
+            "failed to verify dedicated membership seat shrink refund evidence",
+            error,
+        )
+    })?;
+    let Some(row) = row else {
+        return Err(CommerceServiceError::conflict(
+            "membership_seat_shrink_refund_evidence_missing: the refund does not match a committed dedicated seat-shrink partial refund",
+        ));
+    };
+    let refund_request_id = string_cell(&row, "refund_request_id");
+    let refund_request_status = string_cell(&row, "refund_request_status");
+    let refund_request_amount: i64 = row
+        .try_get("refund_request_amount")
+        .map_err(|error| store_error("failed to read refund request amount", error))?;
+    let refund_request_currency = string_cell(&row, "refund_request_currency");
+    let shrink_status = string_cell(&row, "shrink_status");
+    let membership_shrink_id =
+        optional_string_cell(&row, "membership_shrink_id").unwrap_or_default();
+    let has_membership_receipt: bool = row
+        .try_get("has_membership_receipt")
+        .map_err(|error| store_error("failed to read membership shrink receipt flag", error))?;
+    let obligation_id = string_cell(&row, "obligation_id");
+    let obligation_status = string_cell(&row, "obligation_status");
+    let source_order_id = string_cell(&row, "source_order_id");
+    let obligation_amount_minor: i64 = row
+        .try_get("obligation_amount_minor")
+        .map_err(|error| store_error("failed to read obligation amount", error))?;
+    let obligation_currency_code = string_cell(&row, "obligation_currency_code");
+    let captured_amount_minor: Option<i64> = row
+        .try_get("captured_amount_minor")
+        .map_err(|error| store_error("failed to read captured amount", error))?;
+    let captured_currency_code =
+        optional_string_cell(&row, "captured_currency_code").unwrap_or_default();
+    let obligation_payment_attempt_id =
+        optional_string_cell(&row, "obligation_payment_attempt_id").unwrap_or_default();
+    let payment_method = optional_string_cell(&row, "payment_method").unwrap_or_default();
+    let provider_code = optional_string_cell(&row, "provider_code").unwrap_or_default();
+    let psp_idempotency_key = optional_string_cell(&row, "psp_idempotency_key").unwrap_or_default();
+    let quoted_refund_minor: i64 = row
+        .try_get("quoted_refund_minor")
+        .map_err(|error| store_error("failed to read frozen quoted amount", error))?;
+    let quote_currency_code = string_cell(&row, "quote_currency_code");
+    let paid_amount_minor: i64 = row
+        .try_get("paid_amount_minor")
+        .map_err(|error| store_error("failed to read frozen paid amount", error))?;
+    let prior_refunds_minor: i64 = row
+        .try_get("prior_refunds_minor")
+        .map_err(|error| store_error("failed to read frozen prior refunds", error))?;
+    let refundable_before_minor: i64 = row
+        .try_get("refundable_before_minor")
+        .map_err(|error| store_error("failed to read frozen refundable amount", error))?;
+    let quote_captured_amount_minor: Option<i64> = row
+        .try_get("quote_captured_amount_minor")
+        .map_err(|error| store_error("failed to read quote captured amount", error))?;
+    let quote_captured_currency_code =
+        optional_string_cell(&row, "quote_captured_currency_code").unwrap_or_default();
+    let quote_payment_attempt_id =
+        optional_string_cell(&row, "quote_payment_attempt_id").unwrap_or_default();
+    let payment_attempt_matches: bool = row
+        .try_get("payment_attempt_matches")
+        .map_err(|error| store_error("failed to read captured attempt evidence", error))?;
+
+    let captured = captured_amount_minor.unwrap_or_default();
+    let evidence_matches = evidence.amount_minor > 0
+        && captured > 0
+        && refund_request_amount == evidence.amount_minor
+        && quoted_refund_minor == evidence.amount_minor
+        && obligation_amount_minor == evidence.amount_minor
+        && paid_amount_minor == captured
+        && quote_captured_amount_minor == Some(captured)
+        && prior_refunds_minor >= 0
+        && prior_refunds_minor <= paid_amount_minor
+        && refundable_before_minor == paid_amount_minor - prior_refunds_minor
+        && evidence.amount_minor <= refundable_before_minor
+        && refund_request_currency == evidence.currency_code
+        && obligation_currency_code == evidence.currency_code
+        && quote_currency_code == evidence.currency_code
+        && captured_currency_code == evidence.currency_code
+        && quote_captured_currency_code == evidence.currency_code;
+    let evidence_matches = evidence_matches
+        && matches!(
+            refund_request_status.as_str(),
+            "provider_refund_processing" | "refunded"
+        )
+        && matches!(
+            shrink_status.as_str(),
+            "refund_obligation_pending" | "refunded"
+        )
+        && !membership_shrink_id.trim().is_empty()
+        && has_membership_receipt
+        && matches!(obligation_status.as_str(), "submitted" | "completed")
+        && source_order_id == evidence.order_id
+        && obligation_payment_attempt_id == evidence.payment_attempt_id
+        && quote_payment_attempt_id == evidence.payment_attempt_id
+        && !payment_method.trim().is_empty()
+        && !provider_code.trim().is_empty()
+        && psp_idempotency_key == evidence.idempotency_key
+        && payment_attempt_matches;
+    if !evidence_matches {
+        return Err(CommerceServiceError::conflict(
+            "membership_seat_shrink_refund_evidence_invalid: linked shrink/obligation/quote/captured-payment evidence does not match the dedicated partial refund",
+        ));
+    }
+
+    let prior_requests: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(SUM(CAST(amount AS NUMERIC)), 0)::BIGINT
+        FROM commerce_order_refund_request
+        WHERE tenant_id = CAST($1 AS TEXT)
+          AND original_order_id = CAST($2 AS TEXT)
+          AND id <> CAST($3 AS TEXT)
+          AND status NOT IN ('rejected', 'provider_refund_failed')
+          AND purpose <> 'membership_seat_shrink'
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(evidence.order_id)
+    .bind(&refund_request_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| store_error("failed to sum prior order refunds", error))?;
+    let prior_obligations: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(SUM(amount_minor), 0)::BIGINT
+        FROM commerce_membership_seat_refund_obligation
+        WHERE tenant_id = CAST($1 AS TEXT)
+          AND source_order_id = CAST($2 AS TEXT)
+          AND id <> CAST($3 AS TEXT)
+          AND status <> 'failed'
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(evidence.order_id)
+    .bind(&obligation_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| store_error("failed to sum prior seat refund obligations", error))?;
+    let Some(prior_total) = prior_requests.checked_add(prior_obligations) else {
+        return Err(CommerceServiceError::conflict(
+            "membership_seat_shrink_refund_evidence_invalid: prior refund sum overflows",
+        ));
+    };
+    if prior_total > captured || evidence.amount_minor > captured - prior_total {
+        return Err(CommerceServiceError::conflict(
+            "membership_seat_shrink_refund_exceeded: frozen partial refund exceeds captured paid less prior nonfailed refunds",
         ));
     }
     Ok(())

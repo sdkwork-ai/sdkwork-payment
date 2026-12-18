@@ -24,6 +24,29 @@ pub struct RefundListPage {
     pub total_items: i64,
 }
 
+/// Refund purpose carried through the internal order-to-payment refund port.
+///
+/// `OrderRefund` is the default and keeps every existing safety check (including
+/// the rule that membership/subscription entitlement refunds must go through
+/// the entitlement compensation path). `MembershipSeatShrink` is only set by
+/// the order-owned dedicated team seat-shrink flow; the payment repository
+/// still verifies the linked order refund request, committed shrink receipt,
+/// frozen obligation/quote and captured payment attempt before allowing it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RefundPurpose {
+    OrderRefund,
+    MembershipSeatShrink,
+}
+
+impl RefundPurpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OrderRefund => "order_refund",
+            Self::MembershipSeatShrink => "membership_seat_shrink",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CreateOwnerRefundCommand {
     pub amount: Option<String>,
@@ -34,6 +57,7 @@ pub struct CreateOwnerRefundCommand {
     pub owner_user_id: String,
     pub payment_attempt_id: Option<String>,
     pub reason_code: Option<String>,
+    pub refund_purpose: RefundPurpose,
     pub requested_by: String,
     pub requested_by_type: String,
     pub request_no: String,
@@ -158,11 +182,17 @@ impl CreateOwnerRefundCommand {
             owner_user_id: owner_user_id.trim().to_string(),
             payment_attempt_id: optional_text(payment_attempt_id),
             reason_code: optional_text(reason_code),
+            refund_purpose: RefundPurpose::OrderRefund,
             requested_by: owner_user_id.trim().to_string(),
             requested_by_type: "buyer".to_owned(),
             request_no: request_no.trim().to_string(),
             tenant_id: tenant_id.trim().to_string(),
         })
+    }
+
+    pub fn with_refund_purpose(mut self, refund_purpose: RefundPurpose) -> Self {
+        self.refund_purpose = refund_purpose;
+        self
     }
 
     pub fn requested_by_operator(

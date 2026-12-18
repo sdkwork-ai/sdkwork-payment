@@ -120,7 +120,7 @@ impl PostgresCommercePaymentMethodStore {
     ) -> Result<PaymentMethodListPage, CommerceServiceError> {
         let sql = format!(
             "{LIST_PAYMENT_METHODS_BASE_POSTGRES}{PROVIDER_ELIGIBILITY_FILTER_POSTGRES}{SCENE_FILTER_POSTGRES}
-ORDER BY COALESCE(m.sort_order, 0) ASC, m.id ASC
+ORDER BY COALESCE(m.sort_order, 0) ASC, m.created_at DESC, m.id DESC
 LIMIT $4 OFFSET $5"
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))

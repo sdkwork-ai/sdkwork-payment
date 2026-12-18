@@ -97,6 +97,20 @@ async fn get_list(pool: PgPool, uri: &str) -> (StatusCode, serde_json::Value) {
     (status, body)
 }
 
+fn item_field(body: &serde_json::Value, field: &str) -> Vec<String> {
+    body.pointer("/data/items")
+        .and_then(serde_json::Value::as_array)
+        .expect("data.items must be an array")
+        .iter()
+        .map(|item| {
+            item.get(field)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_else(|| panic!("data.items entry is missing {field}: {item}"))
+                .to_owned()
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn list_route_rules_returns_rows_from_the_production_route() {
     let Some(pool) = list_pool("route_rules").await else {
@@ -128,8 +142,12 @@ async fn list_route_rules_returns_rows_from_the_production_route() {
             deleted_at TIMESTAMPTZ
         );
         INSERT INTO commerce_payment_route_rule
-            (id, tenant_id, organization_id, rule_no, priority, channel_id, status)
-        VALUES ('rr-1', '100001', '0', 'RR1', 10, 'ch-1', 'active');
+            (id, tenant_id, organization_id, rule_no, priority, channel_id, status, created_at)
+        VALUES
+            ('rr-top', '100001', '0', 'RRT', 1, 'ch-1', 'active', '2026-02-01T00:00:00Z'),
+            ('rr-a', '100001', '0', 'RRA', 10, 'ch-1', 'active', '2026-03-01T00:00:00Z'),
+            ('rr-b', '100001', '0', 'RRB', 10, 'ch-1', 'active', '2026-03-01T00:00:00Z'),
+            ('rr-old', '100001', '0', 'RRO', 10, 'ch-1', 'active', '2026-01-01T00:00:00Z');
         "#
         .to_string(),
     ))
@@ -137,15 +155,28 @@ async fn list_route_rules_returns_rows_from_the_production_route() {
     .await
     .expect("seed route rule fixture");
 
-    let (status, body) = get_list(pool, "/backend/v3/api/payments/route_rules").await;
+    let (status, body) = get_list(pool.clone(), "/backend/v3/api/payments/route_rules").await;
     assert_eq!(
         status,
         StatusCode::OK,
         "route rules list must not fail on its SQL: {body}"
     );
+    // Configured priority stays first; equal priorities fall back to the
+    // newest created_at and then the id descending tie-breaker.
     assert_eq!(
-        body.pointer("/data/items/0/ruleNo"),
-        Some(&serde_json::json!("RR1"))
+        item_field(&body, "id"),
+        vec!["rr-top", "rr-b", "rr-a", "rr-old"],
+        "default order must be priority ASC, created_at DESC, id DESC"
+    );
+
+    // An explicit sort still overrides the default.
+    let (status, explicit) =
+        get_list(pool.clone(), "/backend/v3/api/payments/route_rules?sort=created_at").await;
+    assert_eq!(status, StatusCode::OK, "explicit sort failed: {explicit}");
+    assert_eq!(
+        item_field(&explicit, "id"),
+        vec!["rr-old", "rr-top", "rr-a", "rr-b"],
+        "explicit sort=created_at must order ascending with id ascending"
     );
 }
 
@@ -174,8 +205,12 @@ async fn list_attempts_returns_rows_from_the_production_route() {
         );
         INSERT INTO commerce_payment_attempt
             (id, tenant_id, organization_id, payment_intent_id, attempt_no, provider_code,
-             channel_id, amount, status, provider_transaction_id)
-        VALUES ('pa-1', '100001', '0', 'pi-1', '1', 'wechat', 'ch-1', 10000, 'succeeded', 'tx-1');
+             channel_id, amount, status, provider_transaction_id, created_at)
+        VALUES
+            ('pa-old', '100001', '0', 'pi-1', '1', 'wechat', 'ch-1', 10000, 'succeeded', 'tx-1', '2026-01-01T00:00:00Z'),
+            ('pa-a', '100001', '0', 'pi-1', '2', 'wechat', 'ch-1', 20000, 'succeeded', 'tx-2', '2026-03-01T00:00:00Z'),
+            ('pa-b', '100001', '0', 'pi-1', '3', 'wechat', 'ch-1', 30000, 'failed', 'tx-3', '2026-03-01T00:00:00Z'),
+            ('pa-new', '100001', '0', 'pi-1', '4', 'wechat', 'ch-1', 40000, 'succeeded', 'tx-4', '2026-04-01T00:00:00Z');
         "#
         .to_string(),
     ))
@@ -183,15 +218,35 @@ async fn list_attempts_returns_rows_from_the_production_route() {
     .await
     .expect("seed attempt fixture");
 
-    let (status, body) = get_list(pool, "/backend/v3/api/payments/attempts").await;
+    let (status, body) = get_list(pool.clone(), "/backend/v3/api/payments/attempts").await;
     assert_eq!(
         status,
         StatusCode::OK,
         "attempts list must not fail on its SQL: {body}"
     );
     assert_eq!(
-        body.pointer("/data/items/0/id"),
-        Some(&serde_json::json!("pa-1"))
+        item_field(&body, "id"),
+        vec!["pa-new", "pa-b", "pa-a", "pa-old"],
+        "attempts must default to created_at DESC, id DESC"
+    );
+
+    // The explicit sort contract survives the default change.
+    let (status, explicit) =
+        get_list(pool.clone(), "/backend/v3/api/payments/attempts?sort=created_at").await;
+    assert_eq!(status, StatusCode::OK, "explicit sort failed: {explicit}");
+    assert_eq!(
+        item_field(&explicit, "id"),
+        vec!["pa-old", "pa-a", "pa-b", "pa-new"],
+        "explicit sort=created_at must order ascending with id ascending"
+    );
+
+    let (status, descending) =
+        get_list(pool.clone(), "/backend/v3/api/payments/attempts?sort=-created_at").await;
+    assert_eq!(status, StatusCode::OK, "descending sort failed: {descending}");
+    assert_eq!(
+        item_field(&descending, "id"),
+        vec!["pa-new", "pa-b", "pa-a", "pa-old"],
+        "explicit sort=-created_at must order descending with id descending"
     );
 }
 
@@ -221,8 +276,12 @@ async fn list_webhook_events_returns_rows_from_the_production_route() {
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
         INSERT INTO commerce_payment_webhook_event
-            (id, tenant_id, organization_id, event_id, event_type, provider_code, status)
-        VALUES ('we-1', '100001', '0', 'evt-1', 'payment.succeeded', 'wechat', 'processed');
+            (id, tenant_id, organization_id, event_id, event_type, provider_code, status, received_at)
+        VALUES
+            ('we-old', '100001', '0', 'evt-old', 'payment.succeeded', 'wechat', 'processed', '2026-01-01T00:00:00Z'),
+            ('we-a', '100001', '0', 'evt-a', 'payment.succeeded', 'wechat', 'processed', '2026-02-01T00:00:00Z'),
+            ('we-b', '100001', '0', 'evt-b', 'payment.succeeded', 'wechat', 'processed', '2026-02-01T00:00:00Z'),
+            ('we-new', '100001', '0', 'evt-new', 'payment.succeeded', 'wechat', 'processed', '2026-03-01T00:00:00Z');
         "#
         .to_string(),
     ))
@@ -230,15 +289,28 @@ async fn list_webhook_events_returns_rows_from_the_production_route() {
     .await
     .expect("seed webhook event fixture");
 
-    let (status, body) = get_list(pool, "/backend/v3/api/payments/webhook_events").await;
+    let (status, body) = get_list(pool.clone(), "/backend/v3/api/payments/webhook_events").await;
     assert_eq!(
         status,
         StatusCode::OK,
         "webhook events list must not select a deleted_at column the table never had: {body}"
     );
     assert_eq!(
-        body.pointer("/data/items/0/eventId"),
-        Some(&serde_json::json!("evt-1"))
+        item_field(&body, "eventId"),
+        vec!["evt-new", "evt-b", "evt-a", "evt-old"],
+        "webhook events must default to received_at DESC, id DESC"
+    );
+
+    let (status, explicit) = get_list(
+        pool.clone(),
+        "/backend/v3/api/payments/webhook_events?sort=received_at",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "explicit sort failed: {explicit}");
+    assert_eq!(
+        item_field(&explicit, "eventId"),
+        vec!["evt-old", "evt-a", "evt-b", "evt-new"],
+        "explicit sort=received_at must order ascending with id ascending"
     );
 }
 
@@ -274,9 +346,12 @@ async fn list_reconciliation_runs_returns_rows_from_the_production_route() {
         );
         INSERT INTO commerce_payment_reconciliation_run
             (id, tenant_id, organization_id, run_no, provider_code, provider_account_id,
-             reconciliation_type, period_start, period_end, status, matched_count, mismatched_count)
-        VALUES ('run-1', '100001', '0', 'RUN1', 'wechat', 'acc-1', 'daily', NOW(), NOW(),
-                'succeeded', 3, 1);
+             reconciliation_type, period_start, period_end, status, matched_count, mismatched_count, created_at)
+        VALUES
+            ('run-old', '100001', '0', 'RUNO', 'wechat', 'acc-1', 'daily', NOW(), NOW(), 'succeeded', 1, 0, '2026-01-01T00:00:00Z'),
+            ('run-a', '100001', '0', 'RUNA', 'wechat', 'acc-1', 'daily', NOW(), NOW(), 'succeeded', 2, 0, '2026-02-01T00:00:00Z'),
+            ('run-b', '100001', '0', 'RUNB', 'wechat', 'acc-1', 'daily', NOW(), NOW(), 'succeeded', 3, 0, '2026-02-01T00:00:00Z'),
+            ('run-new', '100001', '0', 'RUNN', 'wechat', 'acc-1', 'daily', NOW(), NOW(), 'succeeded', 4, 0, '2026-03-01T00:00:00Z');
         "#
         .to_string(),
     ))
@@ -284,14 +359,27 @@ async fn list_reconciliation_runs_returns_rows_from_the_production_route() {
     .await
     .expect("seed reconciliation run fixture");
 
-    let (status, body) = get_list(pool, "/backend/v3/api/payments/reconciliation_runs").await;
+    let (status, body) = get_list(pool.clone(), "/backend/v3/api/payments/reconciliation_runs").await;
     assert_eq!(
         status,
         StatusCode::OK,
         "reconciliation runs list must not fail on its SQL: {body}"
     );
     assert_eq!(
-        body.pointer("/data/items/0/runNo"),
-        Some(&serde_json::json!("RUN1"))
+        item_field(&body, "id"),
+        vec!["run-new", "run-b", "run-a", "run-old"],
+        "reconciliation runs must default to created_at DESC, id DESC"
+    );
+
+    let (status, explicit) = get_list(
+        pool.clone(),
+        "/backend/v3/api/payments/reconciliation_runs?sort=created_at",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "explicit sort failed: {explicit}");
+    assert_eq!(
+        item_field(&explicit, "id"),
+        vec!["run-old", "run-a", "run-b", "run-new"],
+        "explicit sort=created_at must order ascending with id ascending"
     );
 }

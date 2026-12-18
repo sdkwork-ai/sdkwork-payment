@@ -190,7 +190,7 @@ pub async fn list_notify_domains_postgres(
         WHERE tenant_id = CAST($1 AS TEXT)
           AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
           AND deleted_at IS NULL
-        ORDER BY organization_id = '0' DESC, sort_order ASC, id ASC
+        ORDER BY organization_id = '0' DESC, sort_order ASC, created_at DESC, id DESC
         LIMIT $3 OFFSET $4
         "#,
     )

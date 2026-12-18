@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.organization-global-fallback",
+  "authority": {
+    "spec": "../../sdkwork-specs/API_SPEC.md",
+    "section": "10.4.2"
+  },
+  "declarations": [
+    {
+      "domain": "payment",
+      "readOnly": true,
+      "operations": [
+        "refunds.create",
+        "refunds.retry"
+      ],
+      "resources": [
+        "commerce_payment_provider_account"
+      ],
+      "sources": [
+        "crates/sdkwork-routes-payment-backend-api/src/backend_payment_refund_router.rs"
+      ],
+      "fallbackRule": "Read-only payment provider-account configuration lookup for refund submission only. Look up the referenced provider account by id inside the verified tenant: accept the row when its organization_id equals the resolved organization scope and, for an organization login, also accept the verified tenant's tenant-global organization_id = '0' provider-account configuration row as the declared fallback. The tenant_id predicate stays bound to the verified tenant and the status/deleted filters stay bound. This fallback covers only the commerce_payment_provider_account refund-capability configuration; refunds, payment intents, payment attempts, orders, wallets and ledgers bind the resolved organization scope exactly. Writes never use this fallback."
+    }
+  ]
+}

@@ -103,11 +103,17 @@ async fn provider_account_pool(label: &str) -> Option<PgPool> {
         );
 
         INSERT INTO commerce_payment_provider_account
-            (id, tenant_id, organization_id, account_no, provider_code, merchant_id, account_name, status)
-        VALUES ('pa-1', '100001', '0', 'A1', 'wechat', 'M1', 'Main account', 'active');
+            (id, tenant_id, organization_id, account_no, provider_code, merchant_id, account_name, status, created_at)
+        VALUES
+            ('pa-0', '100001', '0', 'A0', 'alipay', 'M0', 'Old account', 'active', '2026-01-01T00:00:00Z'),
+            ('pa-1', '100001', '0', 'A1', 'wechat', 'M1', 'Main account', 'active', '2026-02-01T00:00:00Z'),
+            ('pa-2', '100001', '0', 'A2', 'wechat', 'M2', 'Same-time A', 'active', '2026-03-01T00:00:00Z'),
+            ('pa-3', '100001', '0', 'A3', 'wechat', 'M3', 'Same-time B', 'active', '2026-03-01T00:00:00Z');
         INSERT INTO commerce_payment_provider_credential
             (id, tenant_id, provider_account_id, credential_kind, status)
-        VALUES ('cred-1', '100001', 'pa-1', 'primary_secret', 'active');
+        VALUES
+            ('cred-1', '100001', 'pa-1', 'primary_secret', 'active'),
+            ('cred-3', '100001', 'pa-3', 'primary_secret', 'active');
         "#
         .to_string(),
     ))
@@ -169,9 +175,21 @@ async fn list_provider_accounts_returns_rows_from_the_production_route() {
     );
 
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let ids: Vec<&str> = body
+        .pointer("/data/items")
+        .and_then(serde_json::Value::as_array)
+        .expect("data.items must be an array")
+        .iter()
+        .map(|item| item["id"].as_str().expect("account id"))
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["pa-3", "pa-2", "pa-1", "pa-0"],
+        "provider accounts must default to created_at DESC, id DESC"
+    );
     assert_eq!(
         body.pointer("/data/items/0/accountNo"),
-        Some(&serde_json::json!("A1")),
+        Some(&serde_json::json!("A3")),
         "the seeded provider account must be listed"
     );
     assert_eq!(
@@ -218,11 +236,56 @@ async fn list_provider_accounts_applies_optional_filters() {
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         body.pointer("/data/items/0/accountNo"),
-        Some(&serde_json::json!("A1")),
+        Some(&serde_json::json!("A3")),
         "the filtered provider account must be listed"
     );
     assert_eq!(
         body.pointer("/data/items/0/providerCode"),
         Some(&serde_json::json!("wechat"))
+    );
+}
+
+/// An explicit sort still wins over the newest-first default.
+#[tokio::test]
+async fn list_provider_accounts_preserves_explicit_sort() {
+    let Some(pool) = provider_account_pool("sorted").await else {
+        eprintln!("skipping: SDKWORK_DATABASE_TEST_POSTGRES_URL is not set");
+        return;
+    };
+
+    let router = backend_payment_admin_router_with_postgres_pool(pool)
+        .layer(Extension(backend_member_context()));
+
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/backend/v3/api/payments/provider_accounts?sort=created_at")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("router must answer");
+
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "explicit sort must succeed: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let ids: Vec<&str> = body
+        .pointer("/data/items")
+        .and_then(serde_json::Value::as_array)
+        .expect("data.items must be an array")
+        .iter()
+        .map(|item| item["id"].as_str().expect("account id"))
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["pa-0", "pa-1", "pa-2", "pa-3"],
+        "explicit sort=created_at must order ascending with id ascending"
     );
 }

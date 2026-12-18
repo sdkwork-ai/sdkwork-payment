@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS commerce_refund (
     amount TEXT NOT NULL DEFAULT '0',
     currency_code TEXT NOT NULL DEFAULT 'CNY',
     status TEXT NOT NULL DEFAULT 'submitted',
+    refund_purpose TEXT NOT NULL DEFAULT 'order_refund',
     refund_reason_code TEXT,
     requested_by_type TEXT NOT NULL DEFAULT 'buyer',
     requested_by TEXT,

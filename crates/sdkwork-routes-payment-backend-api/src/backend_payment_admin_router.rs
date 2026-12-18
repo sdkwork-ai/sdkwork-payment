@@ -812,7 +812,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 FROM commerce_payment_method
                 WHERE tenant_id = CAST($1 AS TEXT) AND (organization_id = CAST($2 AS TEXT) OR (organization_id = '0' AND $2::text IS NULL))
                   AND ($3::text IS NULL OR LOWER(COALESCE(status, '')) = LOWER($3::text))
-                ORDER BY sort_order ASC, created_at ASC
+                ORDER BY sort_order ASC, created_at DESC, id DESC
                 LIMIT $4 OFFSET $5
                 "#,
             )
@@ -1450,7 +1450,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 sql.push_str(" AS TEXT)");
                 binds.push(status.to_owned());
             }
-            sql.push_str(" ORDER BY c.priority ASC, c.created_at ASC LIMIT $");
+            sql.push_str(" ORDER BY c.priority ASC, c.created_at DESC, c.id DESC LIMIT $");
             sql.push_str(&(binds.len() + 1).to_string());
             sql.push_str(" OFFSET $");
             sql.push_str(&(binds.len() + 2).to_string());
@@ -1745,7 +1745,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 filtered_order_clause(
                     query.sort.as_deref(),
                     &["priority", "created_at", "status"],
-                    "priority ASC, created_at ASC",
+                    "priority ASC, created_at DESC, id DESC",
                 ),
                 next_index = next_index,
                 offset_index = next_index + 1,
