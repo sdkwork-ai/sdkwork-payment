@@ -328,7 +328,18 @@ async fn enrich_owner_order_payment_postgres_locked(
     // preview. Architecture is client presentation context; amount, currency,
     // tenant and organization remain server-owned. Missing context keeps the
     // selected method so legacy clients continue to work.
-    let provider_code = if let Some(architecture) = checkout_metadata
+    //
+    // The policy answers with a provider PRODUCT code such as `wechat_h5`,
+    // `alipay_pc` or `stripe_card`. Those are the method keys the provider
+    // adapter serves; they are NOT provider codes. The provider adapter,
+    // provider account and notify URL are registered under provider codes
+    // (`wechat_pay`, `alipay`, `stripe`), so the resolved product must not
+    // replace `provider_code` here: doing so made the registry look up a
+    // provider named `wechat_h5` and fail every architecture-aware checkout
+    // with "payment provider wechat_h5 is not configured". Feed the product as
+    // the enrichment method instead, and restore the attempt's own method key
+    // for the API response/persisted row afterwards.
+    let checkout_product_code: Option<String> = if let Some(architecture) = checkout_metadata
         .get("appArchitecture")
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
@@ -351,13 +362,22 @@ async fn enrich_owner_order_payment_postgres_locked(
         )
         .await?
         {
-            Some(policy) => policy.product_code,
-            None => provider_code,
+            Some(policy) => Some(policy.product_code),
+            None => None,
         }
     } else {
-        provider_code
+        None
     };
-    let enriched = enrich_owner_order_payment_outcome(
+    let attempt_payment_method = outcome.payment_method.clone();
+    let outcome = match checkout_product_code.as_deref() {
+        Some(product_code) => {
+            let mut adjusted = outcome;
+            adjusted.payment_method = product_code.to_owned();
+            adjusted
+        }
+        None => outcome,
+    };
+    let mut enriched = enrich_owner_order_payment_outcome(
         &context,
         account.as_ref().map(provider_account_binding),
         &provider_code,
@@ -369,6 +389,12 @@ async fn enrich_owner_order_payment_postgres_locked(
         notify_domain_base.as_deref(),
     )
     .await?;
+    if checkout_product_code.is_some() {
+        // The attempt row and the order API keep the method key the buyer
+        // selected (`wechat_pay`); only the provider request used the
+        // architecture-resolved product (`wechat_h5`).
+        enriched.payment_method = attempt_payment_method;
+    }
     // The provider enrichment may surface its own `cashierUrl`; a minted token URL
     // wins over it, and the configured H5 domain wins over the deployment default,
     // so every generated QR/cashier link follows the operator's configuration.
