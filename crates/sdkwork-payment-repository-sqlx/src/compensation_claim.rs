@@ -106,6 +106,38 @@ pub async fn list_due_compensation_tenants_postgres(
                     ELSE r.created_at
                   END) <= $1
               AND r.deleted_at IS NULL
+            UNION
+            -- Settled attempts whose owning order never recorded success: the
+            -- cross-domain crash window the convergence sweep must recover.
+            SELECT pa.tenant_id
+            FROM commerce_payment_attempt pa
+            JOIN commerce_order o
+              ON o.id = pa.order_id
+             AND o.tenant_id = pa.tenant_id
+            WHERE pa.status = 'succeeded'
+              AND pa.deleted_at IS NULL
+              AND COALESCE(o.payment_status, '') <> 'success'
+              AND EXTRACT(EPOCH FROM pa.updated_at) <= $1
+            UNION
+            -- Paid membership orders whose delivery never completed (the
+            -- fulfillment port failed after the order was marked paid).
+            SELECT pa.tenant_id
+            FROM commerce_payment_attempt pa
+            JOIN commerce_order o
+              ON o.id = pa.order_id
+             AND o.tenant_id = pa.tenant_id
+            WHERE pa.status = 'succeeded'
+              AND pa.deleted_at IS NULL
+              AND o.subject = 'membership'
+              AND LOWER(COALESCE(o.status, '')) = 'paid'
+              AND LOWER(COALESCE(o.fulfillment_status, '')) = 'unfulfilled'
+              AND LOWER(COALESCE(o.payment_status, '')) IN ('success', 'succeeded', 'paid')
+              AND COALESCE(o.fulfillment_credit_attempt, 0) < 8
+              AND COALESCE(o.refund_status, 'none') NOT IN (
+                    'requested', 'processing', 'provider_refund_processing',
+                    'refunded', 'reconciliation_required'
+                  )
+              AND EXTRACT(EPOCH FROM pa.updated_at) <= $1
         ) due
         ORDER BY tenant_id
         LIMIT $2
@@ -148,7 +180,7 @@ pub async fn claim_due_payment_attempts_postgres(
                CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount, pa.currency_code
         FROM commerce_payment_attempt pa
         WHERE pa.tenant_id = CAST($1 AS TEXT)
-          AND ((pa.organization_id = CAST($2 AS TEXT)) OR (pa.organization_id = '0' AND $2 IS NULL))
+          AND (CAST($2 AS TEXT) IS NULL OR pa.organization_id = CAST($2 AS TEXT))
           AND pa.status IN ('pending', 'processing')
           AND (pa.expires_at IS NULL OR EXTRACT(EPOCH FROM pa.expires_at) > $3)
           AND EXTRACT(EPOCH FROM pa.created_at) <= $4
@@ -271,7 +303,7 @@ pub async fn claim_succeeded_unsettled_payment_attempts_postgres(
           ON o.id = pa.order_id
          AND o.tenant_id = pa.tenant_id
         WHERE pa.tenant_id = CAST($1 AS TEXT)
-          AND ((pa.organization_id = CAST($2 AS TEXT)) OR (pa.organization_id = '0' AND $2 IS NULL))
+          AND (CAST($2 AS TEXT) IS NULL OR pa.organization_id = CAST($2 AS TEXT))
           AND pa.status = 'succeeded'
           AND pa.deleted_at IS NULL
           AND COALESCE(o.payment_status, '') <> 'success'
@@ -314,6 +346,96 @@ pub async fn claim_succeeded_unsettled_payment_attempts_postgres(
     Ok(claimed)
 }
 
+/// Claims paid membership orders whose fulfillment never completed.
+///
+/// The payment is confirmed (`commerce_order.payment_status = success`) and
+/// the order is `paid`, but the membership fulfillment port never accepted the
+/// settlement (`fulfillment_status = 'unfulfilled'`): its call failed after
+/// the PSP webhook retry window, so the entitlement was never credited. The
+/// compensation worker re-enters the same notify pipeline with the already
+/// succeeded attempt; membership fulfillment is idempotent by order id, so a
+/// retry delivers exactly once.
+///
+/// The claim is bounded: `record_membership_fulfillment_retry_failure`
+/// increments `fulfillment_credit_attempt` on each failed re-dispatch and the
+/// claim stops at 8 attempts, so a permanently invalid order cannot occupy the
+/// worker batch forever. Refund-in-progress orders are excluded.
+pub async fn claim_paid_unfulfilled_membership_attempts_postgres(
+    pool: &Pool<Postgres>,
+    tenant_id: &str,
+    organization_id: Option<&str>,
+    limit: i64,
+    now_seconds: i64,
+    min_age_seconds: i64,
+) -> Result<Vec<ClaimedPaymentAttempt>, CommerceServiceError> {
+    let min_age = now_seconds - min_age_seconds;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| store_error("failed to begin membership fulfillment claim", error))?;
+    let rows = sqlx::query(
+        r#"
+        SELECT pa.id, pa.tenant_id, pa.organization_id, pa.owner_user_id,
+               pa.order_id, pa.payment_intent_id, pa.provider_code, pa.out_trade_no,
+               pa.channel_id, pa.provider_transaction_id,
+               COALESCE(NULLIF(pa.callback_payload->>'providerAccountId', ''), NULL) AS provider_account_id,
+               CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount, pa.currency_code
+        FROM commerce_payment_attempt pa
+        JOIN commerce_order o
+          ON o.id = pa.order_id
+         AND o.tenant_id = pa.tenant_id
+        WHERE pa.tenant_id = CAST($1 AS TEXT)
+          AND (CAST($2 AS TEXT) IS NULL OR pa.organization_id = CAST($2 AS TEXT))
+          AND pa.status = 'succeeded'
+          AND pa.deleted_at IS NULL
+          AND o.subject = 'membership'
+          AND LOWER(COALESCE(o.status, '')) = 'paid'
+          AND LOWER(COALESCE(o.fulfillment_status, '')) = 'unfulfilled'
+          AND LOWER(COALESCE(o.payment_status, '')) IN ('success', 'succeeded', 'paid')
+          AND COALESCE(o.fulfillment_credit_attempt, 0) < 8
+          AND COALESCE(o.refund_status, 'none') NOT IN (
+                'requested', 'processing', 'provider_refund_processing',
+                'refunded', 'reconciliation_required'
+              )
+          AND EXTRACT(EPOCH FROM pa.updated_at) <= $3
+        ORDER BY pa.updated_at ASC, pa.id ASC
+        LIMIT $4
+        FOR UPDATE OF pa SKIP LOCKED
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(organization_id)
+    .bind(min_age)
+    .bind(limit)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| {
+        store_error("failed to claim paid unfulfilled membership attempts", error)
+    })?;
+    let claimed = rows
+        .iter()
+        .map(|row| ClaimedPaymentAttempt {
+            id: string_cell(row, "id"),
+            tenant_id: string_cell(row, "tenant_id"),
+            organization_id: optional_string_cell(row, "organization_id"),
+            owner_user_id: string_cell(row, "owner_user_id"),
+            order_id: string_cell(row, "order_id"),
+            payment_intent_id: string_cell(row, "payment_intent_id"),
+            provider_code: string_cell(row, "provider_code"),
+            out_trade_no: string_cell(row, "out_trade_no"),
+            channel_id: optional_string_cell(row, "channel_id"),
+            provider_transaction_id: optional_string_cell(row, "provider_transaction_id"),
+            provider_account_id: optional_string_cell(row, "provider_account_id"),
+            amount: string_cell(row, "amount"),
+            currency_code: string_cell(row, "currency_code"),
+        })
+        .collect::<Vec<_>>();
+    tx.commit()
+        .await
+        .map_err(|error| store_error("failed to commit membership fulfillment claim", error))?;
+    Ok(claimed)
+}
+
 /// Claims refunds that the payment side already settled (`status = 'succeeded'`)
 /// while the owning order has not recorded the refund terminal state.
 ///
@@ -352,7 +474,7 @@ pub async fn claim_succeeded_unsettled_refunds_postgres(
          AND o.tenant_id = r.tenant_id
          AND o.organization_id = r.organization_id
         WHERE r.tenant_id = CAST($1 AS TEXT)
-          AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $2 IS NULL))
+          AND (CAST($2 AS TEXT) IS NULL OR r.organization_id = CAST($2 AS TEXT))
           AND r.status = 'succeeded'
           AND r.deleted_at IS NULL
           AND COALESCE(o.refund_status, '') <> 'refunded'
@@ -423,7 +545,7 @@ pub async fn claim_due_refunds_postgres(
         FROM commerce_refund r
         JOIN commerce_payment_attempt pa ON pa.id = r.payment_attempt_id
         WHERE r.tenant_id = CAST($1 AS TEXT)
-          AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $2 IS NULL))
+          AND (CAST($2 AS TEXT) IS NULL OR r.organization_id = CAST($2 AS TEXT))
           AND r.status IN ('submitted', 'processing')
           AND EXTRACT(EPOCH FROM r.created_at) <= $3
           AND r.deleted_at IS NULL

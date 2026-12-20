@@ -7,8 +7,8 @@ use crate::payment_attempt_context::{
 };
 use crate::shared::{current_timestamp_string, store_error, string_cell, StringCellRow};
 use crate::webhook_event_payload::{
-    parse_stored_webhook_payload, validate_stored_webhook_scope, WEBHOOK_EVENT_STATUS_PROCESSED,
-    WEBHOOK_MATCH_STATE_UNMATCHED,
+    parse_stored_webhook_payload, validate_stored_webhook_scope, WebhookSettlementSource,
+    WEBHOOK_EVENT_STATUS_PROCESSED, WEBHOOK_MATCH_STATE_UNMATCHED,
 };
 use sdkwork_contract_service::CommerceServiceError;
 use sqlx::{Pool, Postgres, Row};
@@ -105,10 +105,17 @@ pub async fn replay_stored_webhook_event_postgres(
     // Re-application re-validates the stored provider payload so a
     // tampered-at-rest or previously-unchecked amount cannot settle on
     // replay either.
-    let notified_amount = crate::webhook_amount::extract_notified_payment_amount(
-        &provider_code,
-        &stored.provider_payload,
-    );
+    let notified_amount = match stored.settlement_source {
+        WebhookSettlementSource::InternalConverged => {
+            crate::webhook_amount::extract_internal_converged_payment_amount(
+                &stored.provider_payload,
+            )
+        }
+        _ => crate::webhook_amount::extract_notified_payment_amount(
+            &provider_code,
+            &stored.provider_payload,
+        ),
+    };
     let applied_status =
         crate::postgres_webhook_ingestion::apply_webhook_payment_status_with_source_postgres(
             &mut tx,

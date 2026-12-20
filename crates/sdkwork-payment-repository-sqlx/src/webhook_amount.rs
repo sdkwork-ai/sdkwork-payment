@@ -105,6 +105,25 @@ pub fn extract_notified_payment_amount(
     }
 }
 
+/// Extracts the amount facts from the server-built convergence payload
+/// (`{"amount": <minor integer>, "currency": "<ISO 4217>"}`).
+///
+/// The payment compensation sweep constructs this payload from the persisted
+/// attempt when it re-enters settlement for an already-succeeded attempt whose
+/// order never recorded success. It is not provider input and has no
+/// provider-specific envelope, so the normal provider extractors cannot read
+/// it. The returned facts are still validated against the stored attempt by
+/// the same settlement-integrity check as provider notifications.
+pub fn extract_internal_converged_payment_amount(payload: &Value) -> Option<NotifiedWebhookAmount> {
+    let minor = payload.get("amount").and_then(Value::as_i64)?;
+    let currency = payload
+        .get("currency")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_ascii_uppercase())
+        .filter(|value| !value.is_empty());
+    Some(NotifiedWebhookAmount { minor, currency })
+}
+
 /// Parses a refund notification amount into smallest units. WeChat
 /// (`refund_fee`/`refund_amount`) and Stripe (`amount`) travel as minor-unit
 /// integers; Alipay's async `refund_fee` travels as a major-unit decimal
@@ -265,5 +284,30 @@ mod tests {
         assert_eq!(None, parse_notified_refund_minor("88.888"));
         assert_eq!(None, parse_notified_refund_minor("x"));
         assert_eq!(None, parse_notified_refund_minor(""));
+    }
+
+    #[test]
+    fn internal_converged_amount_uses_canonical_payload_for_any_provider() {
+        // The compensation sweep builds one canonical payload from the stored
+        // attempt; it has no provider envelope for the provider-specific
+        // extractors to read.
+        let amount = extract_internal_converged_payment_amount(&json!({
+            "amount": 9900,
+            "currency": "cny",
+            "source": "payment-convergence"
+        }))
+        .expect("canonical convergence payload carries amount and currency");
+        assert_eq!(9900, amount.minor);
+        assert_eq!(Some("CNY".to_owned()), amount.currency);
+        // Missing facts reject rather than skipping the attempt-amount check.
+        assert_eq!(
+            None,
+            extract_internal_converged_payment_amount(&json!({ "source": "payment-convergence" }))
+        );
+        assert_eq!(
+            Some(9900),
+            extract_internal_converged_payment_amount(&json!({ "amount": 9900 }))
+                .map(|value| value.minor)
+        );
     }
 }

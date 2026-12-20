@@ -350,8 +350,16 @@ async fn ingest_provider_webhook_with_source_postgres(
     };
     // A duplicate delivery is validated against the original server-persisted
     // provider payload, never against replacement fields in the duplicate.
-    let notified_amount =
-        crate::webhook_amount::extract_notified_payment_amount(&provider_code, &stored_payload);
+    let notified_amount = match stored_source {
+        // The convergence event carries the persisted amount/currency in a
+        // canonical, server-built payload, not a provider envelope.
+        WebhookSettlementSource::InternalConverged => {
+            crate::webhook_amount::extract_internal_converged_payment_amount(&stored_payload)
+        }
+        _ => {
+            crate::webhook_amount::extract_notified_payment_amount(&provider_code, &stored_payload)
+        }
+    };
     let applied_payment_status = apply_webhook_payment_status_with_source_postgres(
         &mut tx,
         &attempt_identity,
