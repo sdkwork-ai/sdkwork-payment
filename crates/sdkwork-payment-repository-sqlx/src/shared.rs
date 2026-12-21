@@ -150,7 +150,11 @@ pub(crate) fn ensure_owner_payment_idempotency_replay_matches(
                 .as_deref()
                 .map(|value| serde_json::Value::String(value.to_owned()))
                 .unwrap_or(serde_json::Value::Null);
-            if persisted_scene != &requested_scene {
+            // Legacy cashier attempts were persisted with `paymentScene: null`
+            // (the cashier sent no scene). Treat that as compatible with a
+            // request that now carries a platform scene so in-flight attempts
+            // are not turned into idempotency conflicts by the rollout.
+            if persisted_scene != &requested_scene && !persisted_scene.is_null() {
                 return Err(idempotency_parameter_conflict("order payment"));
             }
         }
@@ -172,8 +176,12 @@ pub(crate) fn owner_payment_reuse_matches(
         .as_deref()
         .map(|value| serde_json::Value::String(value.to_owned()))
         .unwrap_or(serde_json::Value::Null);
-    object.get("paymentScene") == Some(&requested_scene)
-        && object.get("paymentMetadata") == Some(&command.payment_metadata)
+    let persisted_scene = object.get("paymentScene");
+    // A legacy attempt stored without a scene (`null`) can be reused by a
+    // request that now carries a platform scene; see the replay check above.
+    let scene_matches = persisted_scene == Some(&requested_scene)
+        || persisted_scene.is_some_and(serde_json::Value::is_null);
+    scene_matches && object.get("paymentMetadata") == Some(&command.payment_metadata)
 }
 fn snapshot_provider_account(
     object: &mut serde_json::Map<String, serde_json::Value>,
@@ -620,6 +628,56 @@ mod tests {
         assert!(!owner_payment_reuse_matches(&command, "{}"));
         assert!(!owner_payment_reuse_matches(&command, "not-json"));
     }
+    #[test]
+    fn legacy_null_scene_attempts_stay_reusable_and_replayable() {
+        // An attempt persisted before the cashier started sending a platform
+        // scene stores `paymentScene: null`; a retry/refresh with a platform
+        // scene must still match instead of conflicting.
+        let legacy_payload = serde_json::json!({
+            "paymentMetadata": { "client_ip": "10.0.0.1" },
+            "paymentScene": null
+        })
+        .to_string();
+        let command = PayOwnerOrderCommand::new(PayOwnerOrderCommandInput {
+            tenant_id: "tenant-1".to_owned(),
+            organization_id: Some("organization-1".to_owned()),
+            owner_user_id: "user-1".to_owned(),
+            order_id: "order-1".to_owned(),
+            payment_method: "wechat_h5".to_owned(),
+            payment_scene: Some("web".to_owned()),
+            payment_attempt_callback_payload: None,
+            payment_metadata: serde_json::json!({ "client_ip": "10.0.0.1" }),
+            request_no: "request-1".to_owned(),
+            idempotency_key: "idempotency-1".to_owned(),
+        })
+        .expect("owner payment command");
+        assert!(owner_payment_reuse_matches(&command, &legacy_payload));
+        let existing = PayOwnerOrderOutcome {
+            amount: CommerceMoney::new("100").expect("amount"),
+            order_id: "order-1".to_owned(),
+            out_trade_no: "trade-1".to_owned(),
+            payment_id: "attempt-1".to_owned(),
+            payment_method: "wechat_h5".to_owned(),
+            status: "pending".to_owned(),
+            payment_params: Default::default(),
+        };
+        assert!(
+            ensure_owner_payment_idempotency_replay_matches(&command, &existing, &legacy_payload)
+                .is_ok()
+        );
+
+        // Two explicit, different scenes still conflict.
+        let explicit = serde_json::json!({
+            "paymentMetadata": { "client_ip": "10.0.0.1" },
+            "paymentScene": "api"
+        })
+        .to_string();
+        assert!(!owner_payment_reuse_matches(&command, &explicit));
+        assert!(
+            ensure_owner_payment_idempotency_replay_matches(&command, &existing, &explicit).is_err()
+        );
+    }
+
     #[test]
     fn two_step_attempt_callback_payload_snapshots_provider_account() {
         let payload: serde_json::Value = serde_json::from_str(&payment_attempt_callback_payload(
