@@ -371,6 +371,33 @@ pub fn classify_stablecoin_deposit(
     }
 }
 
+/// Confirmation progress of an observed stablecoin deposit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StablecoinConfirmationState {
+    /// Observed in a block but no confirmation yet (or mempool).
+    Seen,
+    /// Some confirmations accumulated but below the required threshold.
+    Confirming,
+    /// At or above the asset's required confirmation threshold.
+    Confirmed,
+}
+
+/// Advances an observation's confirmation state: `confirmations` is the
+/// current depth, `required` the asset's configured threshold (0 means
+/// immediately confirmed).
+pub fn stablecoin_confirmation_state(
+    confirmations: u32,
+    required: u32,
+) -> StablecoinConfirmationState {
+    if required == 0 || confirmations >= required {
+        StablecoinConfirmationState::Confirmed
+    } else if confirmations == 0 {
+        StablecoinConfirmationState::Seen
+    } else {
+        StablecoinConfirmationState::Confirming
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,6 +690,18 @@ mod tests {
         // Every catalogue asset belongs to exactly one symbol group.
         let grouped = stablecoin_assets_for_symbol("usdt").len() + stablecoin_assets_for_symbol("usdc").len();
         assert_eq!(grouped, stablecoin_asset_catalog().len());
+    }
+
+    #[test]
+    fn confirmation_state_machine_matches_required_threshold() {
+        use StablecoinConfirmationState::{Confirmed, Confirming, Seen};
+        assert_eq!(stablecoin_confirmation_state(0, 19), Seen);
+        assert_eq!(stablecoin_confirmation_state(1, 19), Confirming);
+        assert_eq!(stablecoin_confirmation_state(18, 19), Confirming);
+        assert_eq!(stablecoin_confirmation_state(19, 19), Confirmed);
+        assert_eq!(stablecoin_confirmation_state(30, 19), Confirmed);
+        // Required 0 is treated as immediately confirmed.
+        assert_eq!(stablecoin_confirmation_state(0, 0), Confirmed);
     }
 
     #[test]
