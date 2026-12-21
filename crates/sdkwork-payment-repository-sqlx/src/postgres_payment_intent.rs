@@ -19,7 +19,7 @@ use crate::payment_event::{
     PAYMENT_EVENT_TYPE_INTENT_CREATED,
 };
 use crate::shared::{
-    ensure_payment_attempt_idempotency_replay_matches,
+    client_platform_for_payment_scene, ensure_payment_attempt_idempotency_replay_matches,
     ensure_payment_intent_idempotency_replay_matches, organization_scope_bind, stored_money_minor,
 };
 
@@ -483,6 +483,11 @@ impl PostgresCommercePaymentIntentStore {
         require_positive_minor(&intent.amount, "payment intent amount")?;
         ensure_currency_supported(&intent.currency_code)?;
 
+        // The intent stores the payment method, not a caller scene. Derive the
+        // platform from the method so channel `scene_code` preference and
+        // route-rule `client_platform` still apply on the intent -> attempt
+        // path (the same mapping the cashier now sends explicitly).
+        let platform_scene = client_platform_for_payment_scene(&intent.payment_method);
         let channel = select_payment_channel_postgres(
             &mut tx,
             &command.tenant_id,
@@ -490,7 +495,7 @@ impl PostgresCommercePaymentIntentStore {
             &intent.payment_method,
             &intent.currency_code,
             intent.amount.as_str(),
-            None,
+            Some(platform_scene.as_str()),
         )
         .await?;
 

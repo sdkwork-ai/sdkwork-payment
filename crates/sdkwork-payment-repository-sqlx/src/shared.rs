@@ -445,13 +445,14 @@ pub(crate) fn ensure_refund_currency_matches(
 /// returned unchanged (lower-cased) so unrelated callers keep their behavior.
 pub(crate) fn client_platform_for_payment_scene(scene: &str) -> String {
     match scene.trim().to_ascii_lowercase().as_str() {
-        "wechat_native" | "alipay_native" | "alipay_qr" | "native" | "sandbox_test" => {
+        "wechat_native" | "alipay_native" | "alipay_qr" | "native" | "wechat_pay"
+        | "sandbox_test" => {
             "api".to_owned()
         }
         "wechat_jsapi" | "alipay_jsapi" | "jsapi" | "miniprogram" => "mini_program".to_owned(),
         "wechat_app" | "alipay_app" | "app" => "app".to_owned(),
         "wechat_h5" | "alipay_wap" | "alipay_pc" | "wechat_pc" | "h5" | "pc" | "wap" | "web"
-        | "mobile_cashier_h5" | "stripe_card" | "apple_pay" | "google_pay" | "card" => {
+        | "alipay" | "mobile_cashier_h5" | "stripe_card" | "apple_pay" | "google_pay" | "card" => {
             "web".to_owned()
         }
         other => other.to_owned(),
@@ -714,6 +715,8 @@ mod tests {
     #[test]
     fn payment_scene_products_map_to_channel_platforms() {
         assert_eq!(client_platform_for_payment_scene("wechat_native"), "api");
+        assert_eq!(client_platform_for_payment_scene("wechat_pay"), "api");
+        assert_eq!(client_platform_for_payment_scene("alipay"), "web");
         assert_eq!(client_platform_for_payment_scene("alipay_qr"), "api");
         assert_eq!(client_platform_for_payment_scene("native"), "api");
         assert_eq!(client_platform_for_payment_scene("wechat_jsapi"), "mini_program");
