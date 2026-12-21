@@ -84,8 +84,8 @@ pub fn map_provider_refund_status(provider_code: &str, raw_status: &str) -> Opti
         },
         "alipay" => match status.as_str() {
             "refund_success" | "refund_succeeded" | "succeeded" | "success" => Some("succeeded"),
-            "refund_failed" | "failed" | "fail" => Some("failed"),
-            "processing" | "pending" => Some("processing"),
+            "refund_failed" | "refund_fail" | "failed" | "fail" => Some("failed"),
+            "refund_processing" | "processing" | "pending" => Some("processing"),
             _ => None,
         },
         // PayPal refund objects (PAYMENT.CAPTURE.REFUNDED family, refund
@@ -165,6 +165,14 @@ mod tests {
         assert_eq!(
             map_provider_refund_status("alipay", "refund_failed"),
             Some("failed")
+        );
+        assert_eq!(
+            map_provider_refund_status("alipay", "REFUND_FAIL"),
+            Some("failed")
+        );
+        assert_eq!(
+            map_provider_refund_status("alipay", "REFUND_PROCESSING"),
+            Some("processing")
         );
     }
 

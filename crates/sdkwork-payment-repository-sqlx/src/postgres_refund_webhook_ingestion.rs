@@ -983,6 +983,14 @@ mod tests {
             Some(REFUND_STATUS_PROCESSING),
             map_provider_refund_status_raw("alipay", Some("processing"))
         );
+        assert_eq!(
+            Some(REFUND_STATUS_FAILED),
+            map_provider_refund_status_raw("alipay", Some("REFUND_FAIL"))
+        );
+        assert_eq!(
+            Some(REFUND_STATUS_PROCESSING),
+            map_provider_refund_status_raw("alipay", Some("REFUND_PROCESSING"))
+        );
     }
 
     #[test]

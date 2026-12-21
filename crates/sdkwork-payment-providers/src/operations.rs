@@ -574,7 +574,13 @@ fn provider_refund_submission_state(
             "success" | "refund_success" | "trade_success" | "trade_finished" => {
                 ProviderRefundSubmissionState::Succeeded
             }
-            "failed" | "failure" | "trade_closed" => ProviderRefundSubmissionState::Failed,
+            // `refund_failed` / `refund_fail` are the refund_status spellings
+            // (the webhook mapping already accepted `refund_failed`); keep the
+            // query/submission path in parity so a failed refund does not stay
+            // Processing and reserved forever.
+            "failed" | "failure" | "refund_failed" | "refund_fail" | "trade_closed" => {
+                ProviderRefundSubmissionState::Failed
+            }
             _ => ProviderRefundSubmissionState::Processing,
         },
         _ => ProviderRefundSubmissionState::Processing,
@@ -722,6 +728,18 @@ mod tests {
         assert_eq!(
             provider_refund_submission_state("alipay", Some("Success")),
             ProviderRefundSubmissionState::Succeeded
+        );
+        assert_eq!(
+            provider_refund_submission_state("alipay", Some("REFUND_FAIL")),
+            ProviderRefundSubmissionState::Failed
+        );
+        assert_eq!(
+            provider_refund_submission_state("alipay", Some("refund_failed")),
+            ProviderRefundSubmissionState::Failed
+        );
+        assert_eq!(
+            provider_refund_submission_state("alipay", Some("REFUND_PROCESSING")),
+            ProviderRefundSubmissionState::Processing
         );
         assert_eq!(
             provider_refund_submission_state("stripe", Some("unknown-new-status")),
