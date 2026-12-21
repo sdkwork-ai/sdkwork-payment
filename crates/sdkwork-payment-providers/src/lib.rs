@@ -71,6 +71,7 @@ pub use registry::{provider_registry_for_account, PaymentProviderRegistry};
 pub use sandbox_webhook::SandboxWebhookPaymentProviderAdapter;
 pub use stablecoin::{
     classify_stablecoin_deposit, compare_stablecoin_base_units, format_stablecoin_base_units,
+    stablecoin_deposit_settleable,
     stablecoin_confirmation_state, StablecoinConfirmationState,
     stablecoin_observation_matches_intent, stablecoin_observation_status,
     parse_stablecoin_asset_amount, parse_stablecoin_base_units, stablecoin_asset,

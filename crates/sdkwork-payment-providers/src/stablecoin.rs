@@ -436,6 +436,18 @@ pub fn stablecoin_observation_matches_intent(
             .eq_ignore_ascii_case(expected_deposit_address)
 }
 
+/// Whether a matched stablecoin deposit can settle the intent automatically:
+/// the amount must be exact or overpaid (underpaid goes to tolerance/review)
+/// and the confirmation state must be `Confirmed`.
+#[must_use]
+pub fn stablecoin_deposit_settleable(
+    amount_match: StablecoinDepositMatch,
+    confirmations: StablecoinConfirmationState,
+) -> bool {
+    amount_match != StablecoinDepositMatch::Underpaid
+        && confirmations == StablecoinConfirmationState::Confirmed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,6 +782,24 @@ mod tests {
         // An empty expected deposit address never matches.
         assert!(!stablecoin_observation_matches_intent(
             "ethereum", "usdc_erc20", address, "ethereum", "usdc_erc20", "  "
+        ));
+        // Settlement policy: exact/overpaid accepted once confirmed; a
+        // confirming or underpaid deposit is never auto-settled.
+        assert!(stablecoin_deposit_settleable(
+            StablecoinDepositMatch::Exact,
+            StablecoinConfirmationState::Confirmed
+        ));
+        assert!(stablecoin_deposit_settleable(
+            StablecoinDepositMatch::Overpaid,
+            StablecoinConfirmationState::Confirmed
+        ));
+        assert!(!stablecoin_deposit_settleable(
+            StablecoinDepositMatch::Underpaid,
+            StablecoinConfirmationState::Confirmed
+        ));
+        assert!(!stablecoin_deposit_settleable(
+            StablecoinDepositMatch::Exact,
+            StablecoinConfirmationState::Confirming
         ));
     }
 
