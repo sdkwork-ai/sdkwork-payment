@@ -67,8 +67,13 @@ pub fn map_provider_refund_status(provider_code: &str, raw_status: &str) -> Opti
     match provider_code.trim().to_ascii_lowercase().as_str() {
         "wechat_pay" | "wechat-pay" => match status.as_str() {
             "success" | "succeeded" => Some("succeeded"),
-            "processing" | "process" => Some("processing"),
-            "abnormal" | "closed" | "failed" | "fail" => Some("failed"),
+            // `abnormal` (refund exception) is NOT terminal: the money did not
+            // land, WeChat rejects a retry on the same out_refund_no, and the
+            // operator must keep seeing the limbo state. Keep it non-terminal
+            // like the provider query path (`provider_refund_submission_state`)
+            // so the compensation loop keeps watching the refund.
+            "processing" | "process" | "abnormal" => Some("processing"),
+            "closed" | "failed" | "fail" => Some("failed"),
             _ => None,
         },
         "stripe" => match status.as_str() {
@@ -120,14 +125,14 @@ mod tests {
     }
 
     #[test]
-    fn maps_wechat_refund_closed_and_abnormal_to_failed() {
+    fn maps_wechat_refund_closed_to_failed_and_abnormal_to_processing() {
         assert_eq!(
             map_provider_refund_status("wechat_pay", "CLOSED"),
             Some("failed")
         );
         assert_eq!(
             map_provider_refund_status("wechat_pay", "ABNORMAL"),
-            Some("failed")
+            Some("processing")
         );
     }
 

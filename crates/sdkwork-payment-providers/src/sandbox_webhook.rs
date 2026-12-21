@@ -37,6 +37,72 @@ mod tests {
             .expect("verification result");
         assert!(!outcome.verified);
     }
+
+    #[tokio::test]
+    async fn normalize_webhook_accepts_dev_payloads_and_defaults_status() {
+        let adapter = SandboxWebhookPaymentProviderAdapter::new();
+        let event = adapter
+            .normalize_webhook(PaymentNormalizeWebhookRequest {
+                headers: Vec::new(),
+                body: br#"{"outTradeNo":"trade-1","eventId":"evt-1"}"#.to_vec(),
+                metadata: json!({}),
+            })
+            .await
+            .expect("normalized event");
+        assert_eq!(event.provider_code, "sandbox");
+        assert_eq!(event.out_trade_no.as_deref(), Some("trade-1"));
+        assert_eq!(event.payment_status.as_deref(), Some("succeeded"));
+        assert_eq!(event.provider_event_id.as_deref(), Some("evt-1"));
+
+        let failed = adapter
+            .normalize_webhook(PaymentNormalizeWebhookRequest {
+                headers: Vec::new(),
+                body: br#"{"out_trade_no":"trade-2","status":"failed"}"#.to_vec(),
+                metadata: json!({}),
+            })
+            .await
+            .expect("normalized failed event");
+        assert_eq!(failed.out_trade_no.as_deref(), Some("trade-2"));
+        assert_eq!(failed.payment_status.as_deref(), Some("failed"));
+
+        let empty = adapter
+            .normalize_webhook(PaymentNormalizeWebhookRequest {
+                headers: Vec::new(),
+                body: Vec::new(),
+                metadata: json!({}),
+            })
+            .await
+            .expect("normalized empty event");
+        assert_eq!(empty.out_trade_no, None);
+        assert_eq!(empty.payment_status.as_deref(), Some("succeeded"));
+
+        let error = adapter
+            .normalize_webhook(PaymentNormalizeWebhookRequest {
+                headers: Vec::new(),
+                body: b"not-json".to_vec(),
+                metadata: json!({}),
+            })
+            .await
+            .expect_err("invalid JSON must be rejected");
+        assert!(matches!(error, ProviderError::InvalidResponse { .. }));
+    }
+
+    #[test]
+    fn sandbox_declares_only_the_webhook_surface() {
+        let adapter = SandboxWebhookPaymentProviderAdapter::new();
+        let capabilities = adapter.capabilities();
+        assert!(!capabilities
+            .operations
+            .contains(&PaymentAdapterOperation::CreatePaymentIntent));
+        assert!(capabilities
+            .operations
+            .contains(&PaymentAdapterOperation::VerifyWebhook));
+        assert!(capabilities
+            .operations
+            .contains(&PaymentAdapterOperation::NormalizeWebhook));
+        assert_eq!(capabilities.products, &["sandbox_test"]);
+        assert_eq!(capabilities.refund_mode, RefundMode::Unsupported);
+    }
 }
 
 const SANDBOX_WEBHOOK_OPERATIONS: &[PaymentAdapterOperation] = &[

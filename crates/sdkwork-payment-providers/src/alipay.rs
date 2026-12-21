@@ -893,7 +893,8 @@ mod tests {
 
     use super::{
         alipay_operation_outcome, alipay_timeout_express, build_alipay_biz_content,
-        decode_html_entities, extract_alipay_pay_form,
+        canonical_form_payload, decode_html_entities, extract_alipay_pay_form, form_fields_to_json,
+        form_value, parse_form_body, percent_decode,
     };
     use crate::adapter::PaymentAdapterOperation;
     use crate::error::ProviderError;
@@ -1334,6 +1335,36 @@ mod tests {
             .expect("timeout_express should contain a minute count");
 
         assert!((1..=15).contains(&minutes));
+    }
+
+    #[test]
+    fn alipay_form_body_is_percent_decoded_and_canonicalized() {
+        let fields = parse_form_body(
+            b"b=two+words&a=one&sign=ignored&sign_type=RSA2&empty=&enc=%E4%B8%AD%E6%96%87",
+            PaymentAdapterOperation::VerifyWebhook,
+        )
+        .expect("form body");
+        assert_eq!(form_value(&fields, "b").as_deref(), Some("two words"));
+        assert_eq!(form_value(&fields, "enc").as_deref(), Some("中文"));
+        assert_eq!(form_value(&fields, "missing"), None);
+        // `sign` / `sign_type` and empty values are not part of the canonical
+        // string; fields are sorted by name.
+        assert_eq!(
+            canonical_form_payload(&fields),
+            "a=one&b=two words&enc=中文"
+        );
+        let json = form_fields_to_json(&fields);
+        assert_eq!(json["b"], "two words");
+        assert!(
+            parse_form_body(&[0xff, 0xfe], PaymentAdapterOperation::VerifyWebhook).is_err(),
+            "non UTF-8 form bodies must be rejected"
+        );
+        // `urlencoding::decode` keeps malformed escapes verbatim rather than
+        // failing; the canonical string then carries the literal text.
+        assert_eq!(
+            percent_decode("%ZZ", PaymentAdapterOperation::VerifyWebhook).expect("literal"),
+            "%ZZ"
+        );
     }
 
     fn assert_invalid_request_message(error: ProviderError, expected: &str) {

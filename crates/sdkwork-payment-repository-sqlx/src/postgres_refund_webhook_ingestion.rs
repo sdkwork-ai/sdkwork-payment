@@ -700,8 +700,11 @@ fn map_provider_refund_status_raw(
         // REFUND.ABNORMAL carry the outcome when no status field exists.
         match raw_status.to_ascii_uppercase().as_str() {
             "REFUND.SUCCESS" | "REFUND_SUCCESS" => Some(REFUND_STATUS_SUCCEEDED),
-            "REFUND.CLOSED" | "REFUND.ABNORMAL" | "REFUND_FAILED" => Some(REFUND_STATUS_FAILED),
-            "REFUND.PROCESSING" => Some(REFUND_STATUS_PROCESSING),
+            "REFUND.CLOSED" | "REFUND_FAILED" => Some(REFUND_STATUS_FAILED),
+            // `REFUND.ABNORMAL` is a refund exception, not a terminal failure:
+            // the same refund cannot be retried under its out_refund_no, so it
+            // stays processing (matches the provider query path).
+            "REFUND.PROCESSING" | "REFUND.ABNORMAL" => Some(REFUND_STATUS_PROCESSING),
             _ => None,
         }
     })
@@ -941,8 +944,12 @@ mod tests {
             map_provider_refund_status_raw("wechat_pay", Some("PROCESSING"))
         );
         assert_eq!(
-            Some(REFUND_STATUS_FAILED),
+            Some(REFUND_STATUS_PROCESSING),
             map_provider_refund_status_raw("wechat_pay", Some("ABNORMAL"))
+        );
+        assert_eq!(
+            Some(REFUND_STATUS_PROCESSING),
+            map_provider_refund_status_raw("wechat_pay", Some("REFUND.ABNORMAL"))
         );
     }
 

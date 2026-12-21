@@ -770,6 +770,211 @@ mod tests {
         assert!(!verify_stripe_signature(secret, "t=1,v1=deadbeef", body));
     }
 
+    #[test]
+    fn stripe_payment_method_types_follow_the_product() {
+        assert_eq!(
+            stripe_payment_method_types_for_key("stripe_card"),
+            Some(&["card"][..])
+        );
+        assert_eq!(
+            stripe_payment_method_types_for_key("stripe_apple_pay"),
+            Some(&["card"][..])
+        );
+        assert_eq!(
+            stripe_payment_method_types_for_key("stripe_google_pay"),
+            Some(&["card"][..])
+        );
+        assert_eq!(
+            stripe_payment_method_types_for_key("stripe_alipay"),
+            Some(&["alipay"][..])
+        );
+        assert_eq!(
+            stripe_payment_method_types_for_key("stripe_wechat_pay"),
+            Some(&["wechat_pay"][..])
+        );
+        assert!(stripe_payment_method_types_for_key("wechat_native").is_none());
+    }
+
+    #[test]
+    fn stripe_metadata_is_flattened_and_internal_keys_are_skipped() {
+        let mut form = Vec::new();
+        append_flat_metadata(
+            &mut form,
+            &serde_json::json!({
+                "order_id": "order-1",
+                "attempt": 3,
+                "paid": true,
+                "empty": null,
+                "nested": {"a": 1},
+                "idempotency_key": "secret-idem",
+                "stripe_internal": "skip",
+            }),
+        );
+        assert_eq!(
+            form,
+            vec![
+                ("metadata[attempt]".to_owned(), "3".to_owned()),
+                ("metadata[order_id]".to_owned(), "order-1".to_owned()),
+                ("metadata[paid]".to_owned(), "true".to_owned()),
+            ]
+        );
+        let mut unchanged = Vec::new();
+        append_flat_metadata(&mut unchanged, &serde_json::json!("not-an-object"));
+        assert!(unchanged.is_empty());
+    }
+
+    #[test]
+    fn stripe_reason_mapping_uses_supported_values() {
+        assert_eq!(stripe_refund_reason(None), None);
+        assert_eq!(stripe_refund_reason(Some("  ")), None);
+        assert_eq!(stripe_refund_reason(Some("duplicate")), Some("duplicate"));
+        assert_eq!(stripe_refund_reason(Some("fraudulent")), Some("fraudulent"));
+        assert_eq!(
+            stripe_refund_reason(Some("customer_requested")),
+            Some("requested_by_customer")
+        );
+        assert_eq!(
+            stripe_refund_reason(Some("anything")),
+            Some("requested_by_customer")
+        );
+        assert_eq!(
+            stripe_cancellation_reason(Some("abandoned")),
+            Some("abandoned")
+        );
+        assert_eq!(
+            stripe_cancellation_reason(Some("duplicate")),
+            Some("duplicate")
+        );
+        assert_eq!(stripe_cancellation_reason(None), None);
+    }
+
+    #[test]
+    fn stripe_resource_ids_reject_paths_and_urls() {
+        assert_eq!(
+            require_stripe_resource_id(
+                Some("pi_123"),
+                PaymentAdapterOperation::QueryPaymentIntent,
+                "payment_intent_id"
+            )
+            .expect("id"),
+            "pi_123"
+        );
+        for bad in ["pi_1/refund", "pi_1?expand=1", "pi_1#frag", "  "] {
+            assert!(
+                require_stripe_resource_id(
+                    Some(bad),
+                    PaymentAdapterOperation::QueryPaymentIntent,
+                    "payment_intent_id"
+                )
+                .is_err(),
+                "{bad} must be rejected"
+            );
+        }
+        assert!(
+            require_stripe_resource_id(
+                None,
+                PaymentAdapterOperation::QueryPaymentIntent,
+                "payment_intent_id"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn stripe_operation_outcome_requires_an_id_and_reads_status() {
+        let outcome = stripe_operation_outcome(
+            PaymentAdapterOperation::QueryPaymentIntent,
+            serde_json::json!({"id": "pi_1", "status": "requires_payment_method"}),
+        )
+        .expect("outcome");
+        assert_eq!(outcome.native_id.as_deref(), Some("pi_1"));
+        assert_eq!(
+            outcome.raw_status.as_deref(),
+            Some("requires_payment_method")
+        );
+        assert!(
+            stripe_operation_outcome(
+                PaymentAdapterOperation::QueryPaymentIntent,
+                serde_json::json!({"status": "succeeded"}),
+            )
+            .is_err()
+        );
+    }
+
+    fn stripe_test_adapter() -> StripePaymentProviderAdapter {
+        StripePaymentProviderAdapter::with_default_http_client(StripePaymentProviderConfig {
+            secret_key: "sk_test_dummy".to_owned(),
+            webhook_secret: Some("whsec_test_secret".to_owned()),
+            publishable_key: None,
+        })
+        .expect("stripe adapter")
+    }
+
+    #[tokio::test]
+    async fn stripe_webhook_normalization_reads_the_payment_intent() {
+        let adapter = stripe_test_adapter();
+        let event = serde_json::json!({
+            "id": "evt_1",
+            "type": "payment_intent.succeeded",
+            "data": {"object": {
+                "id": "pi_1",
+                "status": "succeeded",
+                "metadata": {"merchant_order_no": "OT-1"}
+            }}
+        });
+        let normalized = adapter
+            .normalize_webhook(PaymentNormalizeWebhookRequest {
+                body: serde_json::to_vec(&event).expect("event body"),
+                headers: Vec::new(),
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .expect("normalized event");
+        assert_eq!(normalized.provider_code, "stripe");
+        assert_eq!(normalized.event_type.as_deref(), Some("payment_intent.succeeded"));
+        assert_eq!(normalized.provider_event_id.as_deref(), Some("evt_1"));
+        assert_eq!(normalized.out_trade_no.as_deref(), Some("OT-1"));
+        assert_eq!(normalized.payment_status.as_deref(), Some("succeeded"));
+
+        // A refund event carries a Refund object without the merchant order
+        // metadata, so the payment settlement path gets no out_trade_no; the
+        // order gateway routes these events to the refund family by event type.
+        let refund_event = serde_json::json!({
+            "id": "evt_2",
+            "type": "refund.updated",
+            "data": {"object": {
+                "id": "re_1",
+                "status": "succeeded",
+                "metadata": {"refund_no": "RF-1"}
+            }}
+        });
+        let normalized = adapter
+            .normalize_webhook(PaymentNormalizeWebhookRequest {
+                body: serde_json::to_vec(&refund_event).expect("refund event body"),
+                headers: Vec::new(),
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .expect("normalized refund event");
+        assert_eq!(normalized.out_trade_no, None);
+        assert_eq!(normalized.event_type.as_deref(), Some("refund.updated"));
+    }
+
+    #[tokio::test]
+    async fn stripe_webhook_without_a_signature_header_is_not_verified() {
+        let adapter = stripe_test_adapter();
+        let outcome = adapter
+            .verify_webhook(PaymentVerifyWebhookRequest {
+                headers: Vec::new(),
+                body: br#"{"id":"evt_1","type":"payment_intent.succeeded"}"#.to_vec(),
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .expect("verification result");
+        assert!(!outcome.verified);
+        assert_eq!(outcome.provider_event_id, None);
+    }
+
     fn stripe_test_signature(secret: &str, timestamp: i64, body: &[u8]) -> String {
         let signed_payload = format!("{timestamp}.");
         let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();

@@ -907,4 +907,127 @@ mod tests {
         assert!(require_currency(Some("US"), PaymentAdapterOperation::CreatePaymentIntent).is_err());
         assert!(require_currency(None, PaymentAdapterOperation::CreatePaymentIntent).is_err());
     }
+
+    fn paypal_test_adapter(webhook_id: Option<&str>) -> PayPalPaymentProviderAdapter {
+        PayPalPaymentProviderAdapter::with_default_http_client(PayPalPaymentProviderConfig {
+            client_id: "client-id".to_owned(),
+            client_secret: "client-secret".to_owned(),
+            webhook_id: webhook_id.map(str::to_owned),
+            sandbox: true,
+        })
+        .expect("paypal adapter")
+    }
+
+    #[tokio::test]
+    async fn paypal_webhook_normalization_reads_custom_id_and_event_status() {
+        let adapter = paypal_test_adapter(Some("WH-1"));
+        let normalize = |value: Value| {
+            let adapter = &adapter;
+            async move {
+                adapter
+                    .normalize_webhook(PaymentNormalizeWebhookRequest {
+                        headers: Vec::new(),
+                        body: serde_json::to_vec(&value).expect("body"),
+                        metadata: json!({}),
+                    })
+                    .await
+                    .expect("normalized event")
+            }
+        };
+
+        // Capture event: custom_id sits at the top of the resource.
+        let capture = normalize(json!({
+            "id": "WH-event-1",
+            "event_type": "PAYMENT.CAPTURE.COMPLETED",
+            "resource": {"id": "CAP-1", "status": "COMPLETED", "custom_id": "OT-1"}
+        }))
+        .await;
+        assert_eq!(capture.out_trade_no.as_deref(), Some("OT-1"));
+        assert_eq!(capture.payment_status.as_deref(), Some("COMPLETED"));
+        assert_eq!(
+            capture.event_type.as_deref(),
+            Some("PAYMENT.CAPTURE.COMPLETED")
+        );
+        assert_eq!(capture.provider_event_id.as_deref(), Some("WH-event-1"));
+
+        // Order event: custom_id is nested under purchase_units.
+        let order = normalize(json!({
+            "id": "WH-event-2",
+            "event_type": "CHECKOUT.ORDER.APPROVED",
+            "resource": {
+                "id": "ORD-1",
+                "status": "APPROVED",
+                "purchase_units": [{"custom_id": "OT-2"}]
+            }
+        }))
+        .await;
+        assert_eq!(order.out_trade_no.as_deref(), Some("OT-2"));
+        assert_eq!(order.payment_status.as_deref(), Some("APPROVED"));
+
+        // Refund events must not touch the payment status.
+        let refund = normalize(json!({
+            "id": "WH-event-3",
+            "event_type": "PAYMENT.CAPTURE.REFUNDED",
+            "resource": {"id": "REF-1", "custom_id": "OT-1"}
+        }))
+        .await;
+        assert_eq!(refund.payment_status, None);
+    }
+
+    #[tokio::test]
+    async fn paypal_webhook_without_transmission_headers_is_not_verified() {
+        let adapter = paypal_test_adapter(Some("WH-1"));
+        let outcome = adapter
+            .verify_webhook(PaymentVerifyWebhookRequest {
+                headers: Vec::new(),
+                body: br#"{"id":"WH-event-1","event_type":"PAYMENT.CAPTURE.COMPLETED"}"#.to_vec(),
+                metadata: json!({}),
+            })
+            .await
+            .expect("verification result");
+        assert!(!outcome.verified);
+        assert_eq!(outcome.provider_event_id, None);
+    }
+
+    #[tokio::test]
+    async fn paypal_webhook_verification_requires_a_webhook_id() {
+        let adapter = paypal_test_adapter(None);
+        let error = adapter
+            .verify_webhook(PaymentVerifyWebhookRequest {
+                headers: Vec::new(),
+                body: br#"{"id":"WH-event-1"}"#.to_vec(),
+                metadata: json!({}),
+            })
+            .await
+            .expect_err("webhook_id is required");
+        assert!(matches!(error, ProviderError::InvalidRequest { .. }));
+    }
+
+    #[test]
+    fn paypal_refund_outcome_requires_an_id() {
+        let outcome = paypal_refund_outcome(
+            PaymentAdapterOperation::CreateRefund,
+            json!({"id": "REF-1", "status": "COMPLETED"}),
+        )
+        .expect("refund outcome");
+        assert_eq!(outcome.native_id.as_deref(), Some("REF-1"));
+        assert_eq!(outcome.raw_status.as_deref(), Some("COMPLETED"));
+        assert!(
+            paypal_refund_outcome(
+                PaymentAdapterOperation::CreateRefund,
+                json!({"status": "COMPLETED"}),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn paypal_capture_resource_requires_a_capture() {
+        let error = paypal_capture_resource(
+            json!({"id": "ORD-1", "purchase_units": [{"payments": {}}]}),
+            PaymentAdapterOperation::QueryRefund,
+        )
+        .expect_err("no capture");
+        assert!(matches!(error, ProviderError::InvalidResponse { .. }));
+    }
 }
