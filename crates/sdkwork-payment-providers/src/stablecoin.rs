@@ -409,6 +409,33 @@ pub fn stablecoin_observation_status(state: StablecoinConfirmationState) -> &'st
     }
 }
 
+/// True when an observed on-chain transfer belongs to a chain intent: the
+/// chain and asset ids match and the transfer's `to` address equals the
+/// intent's deposit address. Chain and asset ids are compared
+/// case-insensitively; addresses are compared case-insensitively too (EVM
+/// hex addresses may differ in checksum casing; callers normalize TRON /
+/// Solana Base58 values from the registry). An empty expected address never
+/// matches.
+#[must_use]
+pub fn stablecoin_observation_matches_intent(
+    observed_chain: &str,
+    observed_asset_id: &str,
+    observed_to_address: &str,
+    expected_chain: &str,
+    expected_asset_id: &str,
+    expected_deposit_address: &str,
+) -> bool {
+    let expected_deposit_address = expected_deposit_address.trim();
+    !expected_deposit_address.is_empty()
+        && observed_chain.trim().eq_ignore_ascii_case(expected_chain.trim())
+        && observed_asset_id
+            .trim()
+            .eq_ignore_ascii_case(expected_asset_id.trim())
+        && observed_to_address
+            .trim()
+            .eq_ignore_ascii_case(expected_deposit_address)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,6 +743,34 @@ mod tests {
         assert_eq!(stablecoin_observation_status(Seen), "seen");
         assert_eq!(stablecoin_observation_status(Confirming), "confirming");
         assert_eq!(stablecoin_observation_status(Confirmed), "confirmed");
+    }
+
+    #[test]
+    fn observation_matches_intent_on_chain_asset_and_deposit_address() {
+        let address = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
+        assert!(stablecoin_observation_matches_intent(
+            "ethereum",
+            "usdc_erc20",
+            &address.to_ascii_lowercase(),
+            "Ethereum",
+            "USDC_ERC20",
+            address,
+        ));
+        // Wrong chain, asset or destination must not match.
+        assert!(!stablecoin_observation_matches_intent(
+            "polygon", "usdc_erc20", address, "ethereum", "usdc_erc20", address
+        ));
+        assert!(!stablecoin_observation_matches_intent(
+            "ethereum", "usdt_erc20", address, "ethereum", "usdc_erc20", address
+        ));
+        assert!(!stablecoin_observation_matches_intent(
+            "ethereum", "usdc_erc20", "0x0000000000000000000000000000000000000000",
+            "ethereum", "usdc_erc20", address
+        ));
+        // An empty expected deposit address never matches.
+        assert!(!stablecoin_observation_matches_intent(
+            "ethereum", "usdc_erc20", address, "ethereum", "usdc_erc20", "  "
+        ));
     }
 
     #[test]
