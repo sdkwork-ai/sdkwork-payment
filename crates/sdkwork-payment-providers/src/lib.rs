@@ -70,8 +70,8 @@ pub use notification_sign::{
 pub use registry::{provider_registry_for_account, PaymentProviderRegistry};
 pub use sandbox_webhook::SandboxWebhookPaymentProviderAdapter;
 pub use stablecoin::{
-    format_stablecoin_base_units, parse_stablecoin_base_units, stablecoin_asset,
-    stablecoin_asset_catalog, stablecoin_asset_for_payment_method, stablecoin_assets_for_chain,
-    StablecoinAsset,
+    format_stablecoin_base_units, parse_stablecoin_asset_amount, parse_stablecoin_base_units,
+    stablecoin_asset, stablecoin_asset_catalog, stablecoin_asset_for_chain_symbol,
+    stablecoin_asset_for_payment_method, stablecoin_assets_for_chain, StablecoinAsset,
 };
 pub use webhook_peek::{peek_webhook_routing_fields, WebhookPeekOutcome};

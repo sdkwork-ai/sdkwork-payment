@@ -161,6 +161,32 @@ pub fn stablecoin_assets_for_chain(chain: &str) -> Vec<&'static StablecoinAsset>
         .collect()
 }
 
+/// Looks up a catalogue asset by chain and token symbol (both
+/// case-insensitive), e.g. `("tron", "usdt")`.
+pub fn stablecoin_asset_for_chain_symbol(
+    chain: &str,
+    symbol: &str,
+) -> Option<&'static StablecoinAsset> {
+    let chain = chain.trim().to_ascii_lowercase();
+    let symbol = symbol.trim().to_ascii_lowercase();
+    STABLECOIN_ASSETS
+        .iter()
+        .find(|asset| asset.chain == chain && asset.symbol.to_ascii_lowercase() == symbol)
+}
+
+/// Parses a user-facing decimal amount for the catalogue asset `asset_id`
+/// using that asset's decimals (e.g. `("usdt_bep20", "1.5")` →
+/// `"1500000000000000000"`). Unknown assets are an error so a caller can never
+/// guess decimals for an unregistered token.
+pub fn parse_stablecoin_asset_amount(
+    asset_id: &str,
+    decimal_amount: &str,
+) -> Result<String, String> {
+    let asset = stablecoin_asset(asset_id)
+        .ok_or_else(|| format!("unknown stablecoin asset: {}", asset_id.trim()))?;
+    parse_stablecoin_base_units(decimal_amount, asset.decimals)
+}
+
 /// Parses a user-facing decimal token amount (e.g. `"12.5"`, `"0.000001"`)
 /// into a base-unit decimal string (e.g. `"12500000"`) for `decimals`.
 ///
@@ -345,6 +371,35 @@ mod tests {
         );
         assert!(stablecoin_asset_for_payment_method("stablecoin_unknown").is_none());
         assert!(stablecoin_asset_for_payment_method("stripe_card").is_none());
+    }
+
+    #[test]
+    fn chain_symbol_lookup_and_asset_amount_parsing_use_the_asset_decimals() {
+        assert_eq!(
+            stablecoin_asset_for_chain_symbol(" TRON ", " usdt ").map(|a| a.asset_id),
+            Some("usdt_trc20")
+        );
+        assert_eq!(
+            stablecoin_asset_for_chain_symbol("ethereum", "usdc").map(|a| a.asset_id),
+            Some("usdc_erc20")
+        );
+        assert!(stablecoin_asset_for_chain_symbol("ethereum", "usdt").is_some());
+        assert!(stablecoin_asset_for_chain_symbol("tron", "usdc").is_none());
+        assert!(stablecoin_asset_for_chain_symbol("solana", "usdt").is_none());
+
+        // Same decimal amount, different asset decimals: BEP-20 is 18, TRC-20 is 6.
+        assert_eq!(
+            parse_stablecoin_asset_amount("usdt_bep20", "1.5").unwrap(),
+            "1500000000000000000"
+        );
+        assert_eq!(
+            parse_stablecoin_asset_amount("usdt_trc20", "1.5").unwrap(),
+            "1500000"
+        );
+        // Excess precision for the asset's decimals is rejected.
+        assert!(parse_stablecoin_asset_amount("usdt_trc20", "1.0000001").is_err());
+        // Unknown asset must not guess decimals.
+        assert!(parse_stablecoin_asset_amount("doge_erc20", "1").is_err());
     }
 
     #[test]
