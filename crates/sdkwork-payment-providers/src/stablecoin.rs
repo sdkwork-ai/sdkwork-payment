@@ -303,6 +303,51 @@ pub fn format_stablecoin_base_units(base_units: &str, decimals: u8) -> Result<St
     }
 }
 
+/// Numeric comparison of two base-unit decimal strings without converting to a
+/// machine integer (18-decimal token amounts can exceed `i64`/`u128`).
+pub fn compare_stablecoin_base_units(
+    left: &str,
+    right: &str,
+) -> Result<std::cmp::Ordering, String> {
+    fn normalized(value: &str) -> Result<&str, String> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(format!("invalid stablecoin base-unit amount: {value}"));
+        }
+        Ok(trimmed.trim_start_matches('0'))
+    }
+    let left = normalized(left)?;
+    let right = normalized(right)?;
+    Ok(match left.len().cmp(&right.len()) {
+        std::cmp::Ordering::Equal => left.cmp(right),
+        other => other,
+    })
+}
+
+/// Classification of an observed stablecoin deposit against the expected
+/// amount. Tolerance policy (accepting a small under/overpayment) is applied
+/// by the caller; this is the raw numeric relationship only.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StablecoinDepositMatch {
+    Exact,
+    Underpaid,
+    Overpaid,
+}
+
+/// Classifies an observed base-unit deposit amount against the expected one.
+pub fn classify_stablecoin_deposit(
+    expected_base_units: &str,
+    observed_base_units: &str,
+) -> Result<StablecoinDepositMatch, String> {
+    match compare_stablecoin_base_units(expected_base_units, observed_base_units)? {
+        std::cmp::Ordering::Equal => Ok(StablecoinDepositMatch::Exact),
+        // expected < observed → the deposit is larger than required.
+        std::cmp::Ordering::Less => Ok(StablecoinDepositMatch::Overpaid),
+        // expected > observed → the deposit is short.
+        std::cmp::Ordering::Greater => Ok(StablecoinDepositMatch::Underpaid),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,6 +542,60 @@ mod tests {
                 .expect("catalogue contract resolves");
             assert_eq!(found.asset_id, asset.asset_id);
         }
+    }
+
+    #[test]
+    fn base_unit_comparison_and_deposit_classification_handle_large_amounts() {
+        use std::cmp::Ordering;
+        assert_eq!(
+            compare_stablecoin_base_units("12500000", "12500000").unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            compare_stablecoin_base_units("012500000", "12500000").unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            compare_stablecoin_base_units("12499999", "12500000").unwrap(),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_stablecoin_base_units("12500001", "12500000").unwrap(),
+            Ordering::Greater
+        );
+        // 18-decimal values far beyond i64/u128 compare by length then lexically.
+        assert_eq!(
+            compare_stablecoin_base_units(
+                "1000000000000000000000",
+                "1000000000000000000001"
+            )
+            .unwrap(),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_stablecoin_base_units("0", "0").unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            compare_stablecoin_base_units("0", "1").unwrap(),
+            Ordering::Less
+        );
+
+        assert_eq!(
+            classify_stablecoin_deposit("12500000", "12500000").unwrap(),
+            StablecoinDepositMatch::Exact
+        );
+        assert_eq!(
+            classify_stablecoin_deposit("12500000", "12499999").unwrap(),
+            StablecoinDepositMatch::Underpaid
+        );
+        assert_eq!(
+            classify_stablecoin_deposit("12500000", "12500001").unwrap(),
+            StablecoinDepositMatch::Overpaid
+        );
+        assert!(classify_stablecoin_deposit("12500000", "12.5").is_err());
+        assert!(classify_stablecoin_deposit("", "1").is_err());
+        assert!(compare_stablecoin_base_units("-1", "1").is_err());
     }
 
     #[test]
