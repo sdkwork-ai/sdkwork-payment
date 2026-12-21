@@ -16,7 +16,7 @@ use crate::payment_event::{
     PAYMENT_EVENT_TYPE_INTENT_CREATED,
 };
 use crate::shared::{
-    current_timestamp_string, ensure_confirmation_intent_update,
+    client_platform_for_payment_scene, current_timestamp_string, ensure_confirmation_intent_update,
     ensure_owner_payment_idempotency_replay_matches, organization_scope_bind,
     owner_payment_callback_payload, owner_payment_reuse_matches,
     payment_attempt_is_terminal_success, provider_out_trade_no, required_persisted_paid_at,
@@ -454,6 +454,14 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         // Channel routing must see the order's real currency: the channel
         // catalog filters by currency_code, so hardcoding CNY routed
         // non-CNY orders by CNY rules or into the channel-less fallback.
+        // Order routes pass the payment product code as `payment_scene`; map it
+        // to the platform vocabulary that channel `scene_code` and route-rule
+        // `client_platform` use so those configurations can match. The stored
+        // attempt snapshot keeps the caller's original `payment_scene`.
+        let platform_scene = command
+            .payment_scene
+            .as_deref()
+            .map(client_platform_for_payment_scene);
         let channel = select_payment_channel_postgres(
             &mut tx,
             &command.tenant_id,
@@ -461,7 +469,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
             &command.payment_method,
             &currency_code,
             total_amount.as_str(),
-            command.payment_scene.as_deref(),
+            platform_scene.as_deref(),
         )
         .await?;
         let now = current_timestamp_string();

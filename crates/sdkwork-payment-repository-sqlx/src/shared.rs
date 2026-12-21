@@ -423,6 +423,32 @@ pub(crate) fn ensure_refund_currency_matches(
         ))
     }
 }
+
+/// Normalizes a caller's `payment_scene` into the client-platform vocabulary
+/// used by channel `scene_code` and route-rule `client_platform`
+/// (`web` / `api` / `app` / `mini_program`).
+///
+/// Order routes historically send the payment product code
+/// (`wechat_native`, `alipay_qr`, `mobile_cashier_h5`, ...) as
+/// `payment_scene`; the payment App API may send a product type (`native`,
+/// `h5`, `jsapi`, ...). Neither matched a channel `scene_code` or a route-rule
+/// `client_platform`, so those operator configurations never applied to order
+/// checkouts. Values that already are platform codes, or unknown labels, are
+/// returned unchanged (lower-cased) so unrelated callers keep their behavior.
+pub(crate) fn client_platform_for_payment_scene(scene: &str) -> String {
+    match scene.trim().to_ascii_lowercase().as_str() {
+        "wechat_native" | "alipay_native" | "alipay_qr" | "native" | "sandbox_test" => {
+            "api".to_owned()
+        }
+        "wechat_jsapi" | "alipay_jsapi" | "jsapi" | "miniprogram" => "mini_program".to_owned(),
+        "wechat_app" | "alipay_app" | "app" => "app".to_owned(),
+        "wechat_h5" | "alipay_wap" | "alipay_pc" | "wechat_pc" | "h5" | "pc" | "wap" | "web"
+        | "mobile_cashier_h5" | "stripe_card" | "apple_pay" | "google_pay" | "card" => {
+            "web".to_owned()
+        }
+        other => other.to_owned(),
+    }
+}
 /// Normalizes the organization scope for NOT NULL `organization_id` columns:
 /// tenant (personal) sessions carry no organization, persisted as the `"0"`
 /// sentinel so platform rows satisfy the NOT NULL constraint (mirrors the
@@ -455,7 +481,8 @@ impl StringCellRow for PgRow {
 #[cfg(test)]
 mod tests {
     use super::{
-        ensure_confirmation_intent_update, ensure_owner_payment_idempotency_replay_matches,
+        client_platform_for_payment_scene, ensure_confirmation_intent_update,
+        ensure_owner_payment_idempotency_replay_matches,
         ensure_refund_currency_matches, ensure_refund_idempotency_replay_matches,
         owner_payment_callback_payload,
         owner_payment_reuse_matches, payment_attempt_callback_payload, provider_out_trade_no,
@@ -624,6 +651,23 @@ mod tests {
         assert!(ensure_refund_currency_matches("CNY", "CNY").is_ok());
         assert!(ensure_refund_currency_matches(" cny ", "CNY").is_ok());
         assert!(ensure_refund_currency_matches("USD", "CNY").is_err());
+    }
+
+    #[test]
+    fn payment_scene_products_map_to_channel_platforms() {
+        assert_eq!(client_platform_for_payment_scene("wechat_native"), "api");
+        assert_eq!(client_platform_for_payment_scene("alipay_qr"), "api");
+        assert_eq!(client_platform_for_payment_scene("native"), "api");
+        assert_eq!(client_platform_for_payment_scene("wechat_jsapi"), "mini_program");
+        assert_eq!(client_platform_for_payment_scene("jsapi"), "mini_program");
+        assert_eq!(client_platform_for_payment_scene("wechat_app"), "app");
+        assert_eq!(client_platform_for_payment_scene("alipay_wap"), "web");
+        assert_eq!(client_platform_for_payment_scene("mobile_cashier_h5"), "web");
+        assert_eq!(client_platform_for_payment_scene("h5"), "web");
+        // Already-platform or unknown labels keep their (lower-cased) value.
+        assert_eq!(client_platform_for_payment_scene("mini_program"), "mini_program");
+        assert_eq!(client_platform_for_payment_scene("web"), "web");
+        assert_eq!(client_platform_for_payment_scene("Membership"), "membership");
     }
 
     #[test]
