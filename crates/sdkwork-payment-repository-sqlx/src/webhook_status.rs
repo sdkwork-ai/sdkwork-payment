@@ -93,7 +93,11 @@ pub fn map_provider_refund_status(provider_code: &str, raw_status: &str) -> Opti
         "paypal" => match status.as_str() {
             "completed" | "refunded" => Some("succeeded"),
             "created" | "pending" | "processing" | "partially_refunded" => Some("processing"),
-            "failed" | "cancelled" | "canceled" | "declined" => Some("failed"),
+            // PayPal refund objects also end as DENIED / EXPIRED (terminal
+            // failures); they must not stay processing forever.
+            "failed" | "cancelled" | "canceled" | "declined" | "denied" | "expired" | "voided" => {
+                Some("failed")
+            }
             _ => None,
         },
         // The sandbox provider mirrors WeChat-style refund statuses so local
@@ -173,6 +177,25 @@ mod tests {
         assert_eq!(
             map_provider_refund_status("sandbox", "CLOSED"),
             Some("failed")
+        );
+    }
+
+    #[test]
+    fn maps_paypal_refund_terminal_failures() {
+        for status in ["DENIED", "EXPIRED", "FAILED", "CANCELLED", "VOIDED"] {
+            assert_eq!(
+                map_provider_refund_status("paypal", status),
+                Some("failed"),
+                "{status} must be a terminal refund failure"
+            );
+        }
+        assert_eq!(
+            map_provider_refund_status("paypal", "COMPLETED"),
+            Some("succeeded")
+        );
+        assert_eq!(
+            map_provider_refund_status("paypal", "PENDING"),
+            Some("processing")
         );
     }
 

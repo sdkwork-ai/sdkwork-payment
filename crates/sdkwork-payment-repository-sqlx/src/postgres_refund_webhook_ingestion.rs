@@ -999,6 +999,14 @@ mod tests {
             Some(REFUND_STATUS_PROCESSING),
             map_provider_refund_status_raw("paypal", Some("partially_refunded"))
         );
+        assert_eq!(
+            Some(REFUND_STATUS_FAILED),
+            map_provider_refund_status_raw("paypal", Some("denied"))
+        );
+        assert_eq!(
+            Some(REFUND_STATUS_FAILED),
+            map_provider_refund_status_raw("paypal", Some("expired"))
+        );
     }
 
     #[test]

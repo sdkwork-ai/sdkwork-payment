@@ -552,7 +552,10 @@ fn provider_refund_submission_state(
         // capture-state fallback reports REFUNDED / PROCESSING.
         "paypal" => match status.as_str() {
             "completed" | "refunded" => ProviderRefundSubmissionState::Succeeded,
-            "failed" | "declined" | "canceled" | "cancelled" | "voided" => {
+            // PayPal refund objects end as DENIED / EXPIRED (terminal failures)
+            // in addition to FAILED / CANCELLED; without these the refund would
+            // stay Processing and remain reserved forever.
+            "failed" | "declined" | "canceled" | "cancelled" | "voided" | "denied" | "expired" => {
                 ProviderRefundSubmissionState::Failed
             }
             _ => ProviderRefundSubmissionState::Processing,
@@ -722,6 +725,27 @@ mod tests {
         );
         assert_eq!(
             provider_refund_submission_state("stripe", Some("unknown-new-status")),
+            ProviderRefundSubmissionState::Processing
+        );
+    }
+
+    #[test]
+    fn paypal_denied_or_expired_refunds_are_terminal_failures() {
+        for status in [
+            "DENIED", "EXPIRED", "FAILED", "CANCELLED", "VOIDED", "DECLINED",
+        ] {
+            assert_eq!(
+                provider_refund_submission_state("paypal", Some(status)),
+                ProviderRefundSubmissionState::Failed,
+                "{status} must be a terminal refund failure"
+            );
+        }
+        assert_eq!(
+            provider_refund_submission_state("paypal", Some("COMPLETED")),
+            ProviderRefundSubmissionState::Succeeded
+        );
+        assert_eq!(
+            provider_refund_submission_state("paypal", Some("PENDING")),
             ProviderRefundSubmissionState::Processing
         );
     }
