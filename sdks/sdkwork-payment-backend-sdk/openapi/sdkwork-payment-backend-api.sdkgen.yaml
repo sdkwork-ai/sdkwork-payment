@@ -5811,6 +5811,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -5829,7 +5832,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CheckoutScenePolicyResolution"
+                  "$ref": "#/components/schemas/CheckoutScenePolicyResponse"
                 }
               }
             }
@@ -11637,6 +11640,32 @@
             "format": "date-time"
           }
         }
+      },
+      "CheckoutScenePolicyResponse": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SdkWorkApiResponse"
+          },
+          {
+            "type": "object",
+            "required": [
+              "data"
+            ],
+            "properties": {
+              "data": {
+                "type": "object",
+                "required": [
+                  "item"
+                ],
+                "properties": {
+                  "item": {
+                    "$ref": "#/components/schemas/CheckoutScenePolicyItem"
+                  }
+                }
+              }
+            }
+          }
+        ]
       },
       "CheckoutScenePolicyItem": {
         "type": "object",
