@@ -199,6 +199,12 @@ pub fn stablecoin_asset_for_contract(
         .find(|asset| asset.chain == chain && asset.contract.eq_ignore_ascii_case(contract))
 }
 
+/// Checkout payment-method key for a catalogue asset id, e.g.
+/// `usdt_trc20` → `Some("stablecoin_usdt_trc20")`; unknown ids return `None`.
+pub fn stablecoin_payment_method_key(asset_id: &str) -> Option<String> {
+    stablecoin_asset(asset_id).map(StablecoinAsset::payment_method_key)
+}
+
 /// All catalogue assets of one token symbol (case-insensitive), e.g. `USDT` →
 /// `usdt_trc20`, `usdt_erc20`, `usdt_bep20` — the chains a cashier can offer
 /// for that stablecoin.
@@ -449,6 +455,11 @@ mod tests {
             stablecoin_asset("usdt_trc20").unwrap().payment_method_key(),
             "stablecoin_usdt_trc20"
         );
+        assert_eq!(
+            stablecoin_payment_method_key(" USDC_SOLANA ").as_deref(),
+            Some("stablecoin_usdc_solana")
+        );
+        assert_eq!(stablecoin_payment_method_key("unknown"), None);
         for asset in stablecoin_asset_catalog() {
             let method = asset.payment_method_key();
             assert!(method.starts_with("stablecoin_"));
