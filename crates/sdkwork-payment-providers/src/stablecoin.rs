@@ -398,6 +398,17 @@ pub fn stablecoin_confirmation_state(
     }
 }
 
+/// Persistence status for `commerce_payment_chain_observation.status` /
+/// `commerce_payment_chain_intent.status` while a deposit is progressing.
+#[must_use]
+pub fn stablecoin_observation_status(state: StablecoinConfirmationState) -> &'static str {
+    match state {
+        StablecoinConfirmationState::Seen => "seen",
+        StablecoinConfirmationState::Confirming => "confirming",
+        StablecoinConfirmationState::Confirmed => "confirmed",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,6 +713,9 @@ mod tests {
         assert_eq!(stablecoin_confirmation_state(30, 19), Confirmed);
         // Required 0 is treated as immediately confirmed.
         assert_eq!(stablecoin_confirmation_state(0, 0), Confirmed);
+        assert_eq!(stablecoin_observation_status(Seen), "seen");
+        assert_eq!(stablecoin_observation_status(Confirming), "confirming");
+        assert_eq!(stablecoin_observation_status(Confirmed), "confirmed");
     }
 
     #[test]
