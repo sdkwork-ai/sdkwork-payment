@@ -1,0 +1,316 @@
+//! Stablecoin asset catalogue and base-unit amount helpers.
+//!
+//! On-chain token amounts exceed `i64` at 18 decimals (and even 6-decimal
+//! tokens can exceed it), so stablecoin amounts cross the payment boundary as
+//! decimal strings of token base units. These helpers convert between the
+//! user-facing decimal amount and the base-unit string without floating point
+//! or integer overflow, rejecting excess precision instead of silently
+//! rounding.
+//!
+//! The catalogue carries launch defaults only (contracts, decimals, default
+//! confirmation thresholds). The runtime asset registry
+//! (`commerce_payment_asset`) is the authority for what is enabled and for the
+//! configured confirmations; values here seed it and drive tests.
+
+/// A supported stablecoin asset on one chain.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StablecoinAsset {
+    /// Stable identifier used by payment methods and metadata, e.g. `usdt_trc20`.
+    pub asset_id: &'static str,
+    /// Token symbol, e.g. `USDT`.
+    pub symbol: &'static str,
+    /// Chain key, e.g. `tron`, `ethereum`, `solana`.
+    pub chain: &'static str,
+    /// Token standard, e.g. `TRC-20`, `ERC-20`, `SPL`, `BEP-20`.
+    pub network: &'static str,
+    /// Token contract address (EVM / TRON) or mint address (Solana).
+    pub contract: &'static str,
+    /// Token decimals. USDT on BNB Chain is 18, USDT/USDC on most chains are 6.
+    pub decimals: u8,
+    /// Default confirmation threshold used when seeding the asset registry.
+    pub confirmations: u32,
+    /// Adapter product key, e.g. `onchain_usdt_trc20`.
+    pub product_key: &'static str,
+}
+
+/// Launch catalogue of stablecoin assets. Confirmation thresholds are
+/// conservative defaults and are configurable per asset in the registry.
+pub fn stablecoin_asset_catalog() -> &'static [StablecoinAsset] {
+    &STABLECOIN_ASSETS
+}
+
+static STABLECOIN_ASSETS: [StablecoinAsset; 8] = [
+    StablecoinAsset {
+        asset_id: "usdt_trc20",
+        symbol: "USDT",
+        chain: "tron",
+        network: "TRC-20",
+        contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+        decimals: 6,
+        confirmations: 19,
+        product_key: "onchain_usdt_trc20",
+    },
+    StablecoinAsset {
+        asset_id: "usdt_erc20",
+        symbol: "USDT",
+        chain: "ethereum",
+        network: "ERC-20",
+        contract: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+        decimals: 6,
+        confirmations: 12,
+        product_key: "onchain_usdt_erc20",
+    },
+    StablecoinAsset {
+        asset_id: "usdt_bep20",
+        symbol: "USDT",
+        chain: "bnb_chain",
+        network: "BEP-20",
+        contract: "0x55d398326f99059fF775485246999027B3197955",
+        decimals: 18,
+        confirmations: 15,
+        product_key: "onchain_usdt_bep20",
+    },
+    StablecoinAsset {
+        asset_id: "usdc_erc20",
+        symbol: "USDC",
+        chain: "ethereum",
+        network: "ERC-20",
+        contract: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+        decimals: 6,
+        confirmations: 12,
+        product_key: "onchain_usdc_erc20",
+    },
+    StablecoinAsset {
+        asset_id: "usdc_polygon",
+        symbol: "USDC",
+        chain: "polygon",
+        network: "ERC-20",
+        contract: "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+        decimals: 6,
+        confirmations: 64,
+        product_key: "onchain_usdc_polygon",
+    },
+    StablecoinAsset {
+        asset_id: "usdc_base",
+        symbol: "USDC",
+        chain: "base",
+        network: "ERC-20",
+        contract: "0x833589fCD6eDb6E08f4c7C32D4f71b54bda02913",
+        decimals: 6,
+        confirmations: 12,
+        product_key: "onchain_usdc_base",
+    },
+    StablecoinAsset {
+        asset_id: "usdc_arbitrum",
+        symbol: "USDC",
+        chain: "arbitrum",
+        network: "ERC-20",
+        contract: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        decimals: 6,
+        confirmations: 12,
+        product_key: "onchain_usdc_arbitrum",
+    },
+    StablecoinAsset {
+        asset_id: "usdc_solana",
+        symbol: "USDC",
+        chain: "solana",
+        network: "SPL",
+        contract: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        decimals: 6,
+        confirmations: 32,
+        product_key: "onchain_usdc_solana",
+    },
+];
+
+/// Looks up a catalogue asset by its stable `asset_id` (case-insensitive,
+/// surrounding whitespace ignored).
+pub fn stablecoin_asset(asset_id: &str) -> Option<&'static StablecoinAsset> {
+    let normalized = asset_id.trim().to_ascii_lowercase();
+    STABLECOIN_ASSETS
+        .iter()
+        .find(|asset| asset.asset_id == normalized)
+}
+
+/// Catalogue assets available on `chain` (case-insensitive).
+pub fn stablecoin_assets_for_chain(chain: &str) -> Vec<&'static StablecoinAsset> {
+    let normalized = chain.trim().to_ascii_lowercase();
+    STABLECOIN_ASSETS
+        .iter()
+        .filter(|asset| asset.chain == normalized)
+        .collect()
+}
+
+/// Parses a user-facing decimal token amount (e.g. `"12.5"`, `"0.000001"`)
+/// into a base-unit decimal string (e.g. `"12500000"`) for `decimals`.
+///
+/// Rejects empty input, signs, exponents, separators, and more fractional
+/// digits than `decimals` — excess precision is an error, never silently
+/// rounded.
+pub fn parse_stablecoin_base_units(decimal_amount: &str, decimals: u8) -> Result<String, String> {
+    let trimmed = decimal_amount.trim();
+    if trimmed.is_empty() {
+        return Err("stablecoin amount is empty".to_owned());
+    }
+    let mut parts = trimmed.split('.');
+    let integer_part = parts.next().unwrap_or_default();
+    let fractional_part = parts.next();
+    if parts.next().is_some() {
+        return Err(format!("stablecoin amount has more than one decimal point: {trimmed}"));
+    }
+    if integer_part.is_empty() || !integer_part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!("stablecoin amount has an invalid integer part: {trimmed}"));
+    }
+    let fraction = match fractional_part {
+        Some(value) => {
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(format!("stablecoin amount has an invalid fractional part: {trimmed}"));
+            }
+            value
+        }
+        None => "",
+    };
+    if fraction.len() > usize::from(decimals) {
+        return Err(format!(
+            "stablecoin amount {trimmed} has more than {decimals} decimal places"
+        ));
+    }
+    let integer_part = integer_part.trim_start_matches('0');
+    let integer_part = if integer_part.is_empty() { "0" } else { integer_part };
+    let mut combined = String::with_capacity(integer_part.len() + usize::from(decimals));
+    combined.push_str(integer_part);
+    combined.push_str(fraction);
+    for _ in fraction.len()..usize::from(decimals) {
+        combined.push('0');
+    }
+    let stripped = combined.trim_start_matches('0');
+    Ok(if stripped.is_empty() { "0".to_owned() } else { stripped.to_owned() })
+}
+
+/// Formats a base-unit decimal string (e.g. `"12500000"`) back into a
+/// user-facing decimal amount (e.g. `"12.5"`), trimming trailing zeros.
+pub fn format_stablecoin_base_units(base_units: &str, decimals: u8) -> Result<String, String> {
+    let trimmed = base_units.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!("invalid stablecoin base-unit amount: {base_units}"));
+    }
+    let digits = trimmed.trim_start_matches('0');
+    if digits.is_empty() {
+        return Ok("0".to_owned());
+    }
+    let decimals = usize::from(decimals);
+    if digits.len() <= decimals {
+        let mut fractional = "0".repeat(decimals - digits.len());
+        fractional.push_str(digits);
+        let fractional = fractional.trim_end_matches('0');
+        return Ok(if fractional.is_empty() {
+            "0".to_owned()
+        } else {
+            format!("0.{fractional}")
+        });
+    }
+    let split = digits.len() - decimals;
+    let (integer_part, fractional_part) = digits.split_at(split);
+    let fractional_part = fractional_part.trim_end_matches('0');
+    if fractional_part.is_empty() {
+        Ok(integer_part.to_owned())
+    } else {
+        Ok(format!("{integer_part}.{fractional_part}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalogue_assets_are_unique_and_have_sane_decimals() {
+        let catalog = stablecoin_asset_catalog();
+        assert!(catalog.len() >= 6);
+        for (index, asset) in catalog.iter().enumerate() {
+            assert!(
+                !asset.asset_id.is_empty()
+                    && !asset.symbol.is_empty()
+                    && !asset.chain.is_empty()
+                    && !asset.network.is_empty()
+                    && !asset.contract.is_empty()
+                    && !asset.product_key.is_empty(),
+                "asset fields must be populated: {asset:?}"
+            );
+            assert!(
+                matches!(asset.decimals, 6 | 18),
+                "unexpected stablecoin decimals: {asset:?}"
+            );
+            assert!(asset.confirmations > 0);
+            for other in catalog.iter().skip(index + 1) {
+                assert_ne!(asset.asset_id, other.asset_id, "duplicate asset_id");
+            }
+        }
+        assert_eq!(stablecoin_asset(" USDT_TRC20 ").map(|a| a.symbol), Some("USDT"));
+        assert_eq!(stablecoin_asset("missing"), None);
+        assert_eq!(stablecoin_assets_for_chain("ethereum").len(), 2);
+        assert!(stablecoin_assets_for_chain("tron").iter().any(|a| a.asset_id == "usdt_trc20"));
+    }
+
+    #[test]
+    fn six_decimal_amounts_parse_and_format_without_float() {
+        assert_eq!(parse_stablecoin_base_units("12.5", 6).unwrap(), "12500000");
+        assert_eq!(parse_stablecoin_base_units("0.000001", 6).unwrap(), "1");
+        assert_eq!(parse_stablecoin_base_units("1", 6).unwrap(), "1000000");
+        assert_eq!(parse_stablecoin_base_units("0001.50", 6).unwrap(), "1500000");
+        assert_eq!(parse_stablecoin_base_units("0", 6).unwrap(), "0");
+        assert_eq!(parse_stablecoin_base_units("0.0", 6).unwrap(), "0");
+
+        assert_eq!(format_stablecoin_base_units("12500000", 6).unwrap(), "12.5");
+        assert_eq!(format_stablecoin_base_units("1", 6).unwrap(), "0.000001");
+        assert_eq!(format_stablecoin_base_units("1000000", 6).unwrap(), "1");
+        assert_eq!(format_stablecoin_base_units("0", 6).unwrap(), "0");
+        assert_eq!(format_stablecoin_base_units("000", 6).unwrap(), "0");
+    }
+
+    #[test]
+    fn eighteen_decimal_amounts_never_overflow_i64() {
+        // 1e18 base units exceeds i64::MAX (9.22e18); a 1000-token amount is
+        // 1e21 base units — must stay a decimal string end to end.
+        let base = parse_stablecoin_base_units("1000", 18).unwrap();
+        assert_eq!(base, "1000000000000000000000");
+        assert!(base.len() > 19);
+        assert_eq!(format_stablecoin_base_units(&base, 18).unwrap(), "1000");
+        assert_eq!(
+            parse_stablecoin_base_units("0.000000000000000001", 18).unwrap(),
+            "1"
+        );
+        assert_eq!(
+            format_stablecoin_base_units("1", 18).unwrap(),
+            "0.000000000000000001"
+        );
+    }
+
+    #[test]
+    fn excess_precision_and_malformed_amounts_are_rejected() {
+        assert!(parse_stablecoin_base_units("1.0000001", 6).is_err());
+        assert!(parse_stablecoin_base_units("1.", 6).is_err());
+        assert!(parse_stablecoin_base_units(".5", 6).is_err());
+        assert!(parse_stablecoin_base_units("1.2.3", 6).is_err());
+        assert!(parse_stablecoin_base_units("-1", 6).is_err());
+        assert!(parse_stablecoin_base_units("+1", 6).is_err());
+        assert!(parse_stablecoin_base_units("1e6", 6).is_err());
+        assert!(parse_stablecoin_base_units("1,000", 6).is_err());
+        assert!(parse_stablecoin_base_units("", 6).is_err());
+        assert!(parse_stablecoin_base_units("abc", 6).is_err());
+        assert!(format_stablecoin_base_units("12.5", 6).is_err());
+        assert!(format_stablecoin_base_units("-1", 6).is_err());
+        assert!(format_stablecoin_base_units("", 6).is_err());
+    }
+
+    #[test]
+    fn round_trip_for_every_catalogue_asset() {
+        for asset in stablecoin_asset_catalog() {
+            let decimal = "1234.567890";
+            let base = parse_stablecoin_base_units(decimal, asset.decimals).unwrap();
+            assert_eq!(
+                format_stablecoin_base_units(&base, asset.decimals).unwrap(),
+                "1234.56789"
+            );
+        }
+    }
+}
