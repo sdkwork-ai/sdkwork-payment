@@ -51,13 +51,13 @@ impl PaymentProviderRegistry {
 
     pub fn resolve(&self, provider_code: &str) -> Option<Arc<dyn PaymentProviderAdapter>> {
         self.adapters
-            .get(&provider_code.to_ascii_lowercase())
+            .get(&crate::adapter::normalize_provider_code(provider_code))
             .cloned()
     }
 
     pub fn default_notify_url(&self, provider_code: &str) -> Option<String> {
         self.notify_urls
-            .get(&provider_code.to_ascii_lowercase())
+            .get(&crate::adapter::normalize_provider_code(provider_code))
             .cloned()
     }
 
@@ -349,5 +349,25 @@ mod tests {
 
         std::env::remove_var("SDKWORK_PAYMENT_SANDBOX_WEBHOOK_ENABLED");
         std::env::remove_var("SDKWORK_ENVIRONMENT");
+    }
+
+    #[test]
+    fn registry_resolves_normalized_provider_codes() {
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let bundle = ProviderCredentialBundle {
+            stripe: None,
+            alipay: None,
+            wechat_pay: None,
+            paypal: None,
+            webhook_base_url: None,
+        };
+        std::env::set_var("SDKWORK_PAYMENT_SANDBOX_WEBHOOK_ENABLED", "1");
+        let registry = PaymentProviderRegistry::from_credentials(bundle);
+        // resolve() must use the same normalization as capabilities():
+        // surrounding whitespace / case / hyphens cannot change the lookup.
+        assert!(registry.resolve(" sandbox ").is_some());
+        assert!(registry.resolve("Sandbox").is_some());
+        assert!(registry.resolve("missing-provider").is_none());
+        std::env::remove_var("SDKWORK_PAYMENT_SANDBOX_WEBHOOK_ENABLED");
     }
 }
