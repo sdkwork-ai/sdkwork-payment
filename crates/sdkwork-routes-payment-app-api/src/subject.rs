@@ -51,3 +51,34 @@ fn required_context_text(value: &str, field_name: &'static str) -> Result<String
     }
     Ok(value.to_owned())
 }
+
+/// Normalizes the IAM-projected organization scope for payment queries:
+/// blank values and the TENANT-login sentinel `0` mean tenant-level (None);
+/// a positive organization id is kept as-is (trimmed).
+#[allow(dead_code)]
+pub(crate) fn normalized_organization_scope(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter(|value| *value != "0")
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tenant_sentinel_zero_maps_to_tenant_level_scope() {
+        assert_eq!(normalized_organization_scope(Some("0")), None);
+        assert_eq!(normalized_organization_scope(None), None);
+        assert_eq!(normalized_organization_scope(Some("  ")), None);
+    }
+
+    #[test]
+    fn organization_login_keeps_its_positive_organization_id() {
+        assert_eq!(normalized_organization_scope(Some("42")).as_deref(), Some("42"));
+        assert_eq!(normalized_organization_scope(Some(" 7 ")).as_deref(), Some("7"));
+        assert_eq!(normalized_organization_scope(Some(" 007 ")).as_deref(), Some("007"));
+    }
+}
