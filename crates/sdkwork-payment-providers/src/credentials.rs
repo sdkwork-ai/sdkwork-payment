@@ -464,4 +464,48 @@ mod tests {
         incomplete.primary_secret = Some("alipay-private-key".to_owned());
         assert!(empty_bundle().with_provider_account(&incomplete).alipay.is_none());
     }
+
+    #[test]
+    fn bundle_notify_urls_follow_the_per_channel_refund_contract() {
+        let bundle = ProviderCredentialBundle {
+            webhook_base_url: Some("https://pay.example.com/".to_owned()),
+            ..empty_bundle()
+        };
+        let urls = bundle
+            .provider_notify_urls("wechat_pay")
+            .expect("notify urls");
+        assert_eq!(
+            urls.payment,
+            "https://pay.example.com/app/v3/api/orders/payments/webhooks/wechat_pay"
+        );
+        assert_eq!(
+            urls.refund,
+            "https://pay.example.com/app/v3/api/orders/refunds/webhooks/wechat_pay"
+        );
+        assert_eq!(
+            bundle.provider_notify_url("stripe").as_deref(),
+            Some("https://pay.example.com/app/v3/api/orders/payments/webhooks/stripe")
+        );
+        // Only channels whose refund contract defines a dedicated notify URL
+        // receive one; the others (Stripe/PayPal notify on the payment URL
+        // family, Alipay queries) refuse to pretend they have one.
+        assert_eq!(
+            bundle.provider_refund_notify_url("wechat_pay").as_deref(),
+            Some("https://pay.example.com/app/v3/api/orders/refunds/webhooks/wechat_pay")
+        );
+        assert_eq!(bundle.provider_refund_notify_url("stripe"), None);
+        assert_eq!(bundle.provider_refund_notify_url("paypal"), None);
+        assert_eq!(bundle.provider_refund_notify_url("alipay"), None);
+
+        let base_less = ProviderCredentialBundle {
+            webhook_base_url: None,
+            ..empty_bundle()
+        };
+        assert_eq!(base_less.provider_notify_url("stripe"), None);
+        assert_eq!(base_less.provider_notify_urls("wechat_pay"), None);
+        assert_eq!(base_less.provider_refund_notify_url("wechat_pay"), None);
+        // `database:` refs are resolved through the encrypted credential store,
+        // never through the environment.
+        assert_eq!(resolve_secret_ref("database:primary_secret"), None);
+    }
 }
