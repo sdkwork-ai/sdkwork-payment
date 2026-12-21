@@ -401,6 +401,28 @@ pub(crate) fn validate_refund_bounds(
     }
     Ok(())
 }
+
+/// A refund is always denominated in the currency of the succeeded payment
+/// attempt. The provider refund request and the reserved-amount arithmetic use
+/// the attempt's currency, so a command carrying another currency (for
+/// example a caller that fell back to a default "CNY" for a USD payment) must
+/// fail instead of persisting a refund in one currency while the PSP is asked
+/// for another.
+pub(crate) fn ensure_refund_currency_matches(
+    command_currency: &str,
+    paid_currency: &str,
+) -> Result<(), CommerceServiceError> {
+    if command_currency
+        .trim()
+        .eq_ignore_ascii_case(paid_currency.trim())
+    {
+        Ok(())
+    } else {
+        Err(CommerceServiceError::validation(
+            "refund currency must match the paid currency",
+        ))
+    }
+}
 /// Normalizes the organization scope for NOT NULL `organization_id` columns:
 /// tenant (personal) sessions carry no organization, persisted as the `"0"`
 /// sentinel so platform rows satisfy the NOT NULL constraint (mirrors the
@@ -434,7 +456,8 @@ impl StringCellRow for PgRow {
 mod tests {
     use super::{
         ensure_confirmation_intent_update, ensure_owner_payment_idempotency_replay_matches,
-        ensure_refund_idempotency_replay_matches, owner_payment_callback_payload,
+        ensure_refund_currency_matches, ensure_refund_idempotency_replay_matches,
+        owner_payment_callback_payload,
         owner_payment_reuse_matches, payment_attempt_callback_payload, provider_out_trade_no,
         required_persisted_paid_at, resolve_confirmation_attempt_replayed, stored_money_minor,
     };
@@ -596,6 +619,13 @@ mod tests {
             provider_out_trade_no("a", "bc:d", "e")
         );
     }
+    #[test]
+    fn refund_currency_must_match_the_paid_currency() {
+        assert!(ensure_refund_currency_matches("CNY", "CNY").is_ok());
+        assert!(ensure_refund_currency_matches(" cny ", "CNY").is_ok());
+        assert!(ensure_refund_currency_matches("USD", "CNY").is_err());
+    }
+
     #[test]
     fn stored_money_is_integer_minor_units_only() {
         // Integer minor-unit values pass through unchanged.

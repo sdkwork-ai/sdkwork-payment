@@ -16,7 +16,8 @@ use crate::payment_event::{
     insert_payment_event,
 };
 use crate::shared::{
-    current_timestamp_string, ensure_refund_idempotency_replay_matches,
+    current_timestamp_string, ensure_refund_currency_matches,
+    ensure_refund_idempotency_replay_matches,
     ensure_refund_requester_idempotency_replay_matches, money_to_minor_units,
     organization_scope_bind, resolve_refund_amount, stable_storage_id, store_error,
     stored_money_minor, validate_refund_bounds,
@@ -155,6 +156,7 @@ impl PostgresCommerceRefundStore {
         let payment_attempt_id = payment_attempt.id.clone();
         let paid_amount = payment_attempt.amount.clone();
         let paid_currency_code = payment_attempt.currency_code.clone();
+        ensure_refund_currency_matches(&command.currency_code, &paid_currency_code)?;
 
         // The refundable bound is the actually paid amount (the succeeded
         // attempt amount), not the order total — PSP refunds (e.g. WeChat
