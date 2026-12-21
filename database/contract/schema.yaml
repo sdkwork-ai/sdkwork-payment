@@ -78,3 +78,6 @@ tables:
   - name: commerce_payment_event
     lifecycle_status: active
     owner: sdkwork-payment
+  - name: commerce_payment_asset
+    lifecycle_status: active
+    owner: sdkwork-payment
