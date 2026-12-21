@@ -88,6 +88,16 @@ pub fn generate_development_credentials(
             certificate: None,
             wechatpay_public_key_id: None,
         }),
+        "adyen" => Ok(DevelopmentCredentials {
+            // Adyen Checkout API key (test key) plus a 32-hex webhook HMAC key
+            // so local webhook signature verification can be exercised. The
+            // merchant account is operator supplied (account merchant_id /
+            // metadata.merchantAccount), never fabricated here.
+            primary_secret: format!("test_adyen_api_key_{}", random_hex(24)),
+            webhook_secret: Some(random_hex(32)),
+            certificate: None,
+            wechatpay_public_key_id: None,
+        }),
         _ => Err(format!(
             "provider {provider_code} has no development credential template"
         )),
@@ -115,6 +125,7 @@ pub fn has_environment_provider_credentials(provider_code: &str) -> bool {
                 && env_set("WECHAT_PAY_API_V3_KEY")
         }
         "paypal" => env_set("PAYPAL_CLIENT_ID") && env_set("PAYPAL_CLIENT_SECRET"),
+        "adyen" => env_set("ADYEN_API_KEY") && env_set("ADYEN_MERCHANT_ACCOUNT"),
         _ => false,
     }
 }
@@ -228,5 +239,17 @@ mod tests {
     fn unknown_provider_has_no_template() {
         assert!(generate_development_credentials("sandbox").is_err());
         assert!(generate_development_credentials("unknown").is_err());
+    }
+
+    #[test]
+    fn adyen_dev_credentials_are_test_key_and_hex_hmac() {
+        let credentials = generate_development_credentials("adyen").expect("adyen");
+        assert!(credentials.primary_secret.starts_with("test_adyen_api_key_"));
+        let hmac = credentials.webhook_secret.as_deref().expect("hmac key");
+        assert_eq!(hmac.len(), 32);
+        assert!(hmac.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(credentials.certificate.is_none());
+        assert!(credentials.wechatpay_public_key_id.is_none());
+        assert!(generate_development_credentials(" Adyen ").is_ok());
     }
 }
