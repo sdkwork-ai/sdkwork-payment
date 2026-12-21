@@ -122,6 +122,15 @@ static STABLECOIN_ASSETS: [StablecoinAsset; 8] = [
     },
 ];
 
+impl StablecoinAsset {
+    /// Checkout payment-method key (`commerce_payment_method.method_key`), e.g.
+    /// `stablecoin_usdt_trc20`.
+    #[must_use]
+    pub fn payment_method_key(&self) -> String {
+        format!("stablecoin_{}", self.asset_id)
+    }
+}
+
 /// Looks up a catalogue asset by its stable `asset_id` (case-insensitive,
 /// surrounding whitespace ignored).
 pub fn stablecoin_asset(asset_id: &str) -> Option<&'static StablecoinAsset> {
@@ -129,6 +138,18 @@ pub fn stablecoin_asset(asset_id: &str) -> Option<&'static StablecoinAsset> {
     STABLECOIN_ASSETS
         .iter()
         .find(|asset| asset.asset_id == normalized)
+}
+
+/// Resolves a catalogue asset from a checkout payment-method key
+/// (`stablecoin_usdt_trc20`), an adapter product key (`onchain_usdt_trc20`),
+/// or a bare `asset_id`.
+pub fn stablecoin_asset_for_payment_method(method_key: &str) -> Option<&'static StablecoinAsset> {
+    let normalized = method_key.trim().to_ascii_lowercase();
+    let asset_id = normalized
+        .strip_prefix("stablecoin_")
+        .or_else(|| normalized.strip_prefix("onchain_"))
+        .unwrap_or(normalized.as_str());
+    stablecoin_asset(asset_id)
 }
 
 /// Catalogue assets available on `chain` (case-insensitive).
@@ -300,6 +321,30 @@ mod tests {
         assert!(format_stablecoin_base_units("12.5", 6).is_err());
         assert!(format_stablecoin_base_units("-1", 6).is_err());
         assert!(format_stablecoin_base_units("", 6).is_err());
+    }
+
+    #[test]
+    fn payment_method_keys_map_to_catalogue_assets() {
+        assert_eq!(
+            stablecoin_asset("usdt_trc20").unwrap().payment_method_key(),
+            "stablecoin_usdt_trc20"
+        );
+        for asset in stablecoin_asset_catalog() {
+            let method = asset.payment_method_key();
+            assert!(method.starts_with("stablecoin_"));
+            let by_method = stablecoin_asset_for_payment_method(&method).expect("method key");
+            assert_eq!(by_method.asset_id, asset.asset_id);
+            let by_product = stablecoin_asset_for_payment_method(asset.product_key).expect("product key");
+            assert_eq!(by_product.asset_id, asset.asset_id);
+            let by_id = stablecoin_asset_for_payment_method(asset.asset_id).expect("asset id");
+            assert_eq!(by_id.asset_id, asset.asset_id);
+        }
+        assert_eq!(
+            stablecoin_asset_for_payment_method(" STABLECOIN_USDC_SOLANA ").map(|a| a.asset_id),
+            Some("usdc_solana")
+        );
+        assert!(stablecoin_asset_for_payment_method("stablecoin_unknown").is_none());
+        assert!(stablecoin_asset_for_payment_method("stripe_card").is_none());
     }
 
     #[test]
