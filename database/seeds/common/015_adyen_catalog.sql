@@ -40,8 +40,8 @@ INSERT INTO commerce_payment_checkout_scene_policy (
     payment_method, product_code, status, priority, metadata, created_at, updated_at
 )
 VALUES
-    ('bootstrap-checkout-scene-adyen-card-web',      '100001', '0', 'checkout', 'web', 'any', 'adyen', 'adyen_card',      'inactive', 100, '{"bootstrap":true,"provider":"adyen"}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-    ('bootstrap-checkout-scene-adyen-apple-pay-web', '100001', '0', 'checkout', 'web', 'any', 'adyen', 'adyen_apple_pay', 'inactive', 100, '{"bootstrap":true,"provider":"adyen"}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-    ('bootstrap-checkout-scene-adyen-google-pay-web','100001', '0', 'checkout', 'web', 'any', 'adyen', 'adyen_google_pay','inactive', 100, '{"bootstrap":true,"provider":"adyen"}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-    ('bootstrap-checkout-scene-adyen-ideal-web',     '100001', '0', 'checkout', 'web', 'any', 'adyen', 'adyen_ideal',     'inactive', 100, '{"bootstrap":true,"provider":"adyen"}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+    -- One scene-policy row per (scene, platform, os_family, payment_method):
+    -- the unique index allows only one product_code per payment_method family
+    -- and platform. Operators switch the product per platform as needed.
+    ('bootstrap-checkout-scene-adyen-card-web',      '100001', '0', 'checkout', 'web', 'any', 'adyen', 'adyen_card',      'inactive', 100, '{"bootstrap":true,"provider":"adyen"}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 ON CONFLICT DO NOTHING;
