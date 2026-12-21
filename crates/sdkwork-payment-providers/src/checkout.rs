@@ -63,6 +63,18 @@ pub async fn enrich_pay_owner_order_outcome(
         notify_url,
         expires_at: context.expires_at.clone(),
         payment_scene: Some(provider_method_key),
+        stablecoin_asset_id: metadata
+            .get("stablecoin_asset_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
+        stablecoin_amount_base_units: metadata
+            .get("stablecoin_amount_base_units")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
         metadata,
     };
 

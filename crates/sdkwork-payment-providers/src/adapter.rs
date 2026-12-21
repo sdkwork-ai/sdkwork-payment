@@ -254,6 +254,12 @@ pub struct PaymentCreateIntentRequest {
     pub notify_url: Option<String>,
     pub expires_at: Option<String>,
     pub payment_scene: Option<String>,
+    /// Stablecoin asset id (`commerce_payment_asset.asset_id`, e.g.
+    /// `usdt_trc20`) when this payment is a stablecoin rail payment.
+    pub stablecoin_asset_id: Option<String>,
+    /// Expected amount in token base units as a decimal string (6/18-decimal
+    /// tokens exceed i64; never use `amount_minor` for token amounts).
+    pub stablecoin_amount_base_units: Option<String>,
     pub metadata: Value,
 }
 
