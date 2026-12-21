@@ -10,7 +10,7 @@ pub struct WebhookPeekOutcome {
 }
 
 pub fn peek_webhook_routing_fields(provider_code: &str, body: &[u8]) -> WebhookPeekOutcome {
-    match provider_code.to_ascii_lowercase().as_str() {
+    match crate::adapter::normalize_provider_code(provider_code).as_str() {
         "stripe" => peek_stripe(body),
         "alipay" => peek_alipay(body),
         "paypal" => peek_paypal(body),
@@ -120,5 +120,40 @@ mod tests {
         let body = br#"{"data":{"object":{"metadata":{"merchant_order_no":"OT-456"},"status":"succeeded"}}}"#;
         let peek = peek_webhook_routing_fields("stripe", body);
         assert_eq!(peek.out_trade_no.as_deref(), Some("OT-456"));
+    }
+
+    #[test]
+    fn peek_paypal_event_extracts_custom_id_directly_or_nested() {
+        let direct =
+            br#"{"event_type":"PAYMENT.CAPTURE.COMPLETED","resource":{"custom_id":"OT-1"}}"#;
+        assert_eq!(
+            peek_webhook_routing_fields("paypal", direct)
+                .out_trade_no
+                .as_deref(),
+            Some("OT-1")
+        );
+        let nested = br#"{"event_type":"CHECKOUT.ORDER.APPROVED","resource":{"purchase_units":[{"custom_id":"OT-2"}]}}"#;
+        assert_eq!(
+            peek_webhook_routing_fields("paypal", nested)
+                .out_trade_no
+                .as_deref(),
+            Some("OT-2")
+        );
+        assert_eq!(
+            peek_webhook_routing_fields("paypal", b"not-json").out_trade_no,
+            None
+        );
+    }
+
+    #[test]
+    fn peek_normalizes_provider_codes_and_never_guesses_for_wechat() {
+        let body = b"out_trade_no=OT-1&app_id=APP-1";
+        let peek = peek_webhook_routing_fields(" Alipay ", body);
+        assert_eq!(peek.out_trade_no.as_deref(), Some("OT-1"));
+        assert_eq!(peek.merchant_id.as_deref(), Some("APP-1"));
+        // WeChat bodies are encrypted; the peek must not invent routing fields.
+        let wechat = peek_webhook_routing_fields("WeChat-Pay", body);
+        assert_eq!(wechat.out_trade_no, None);
+        assert_eq!(wechat.merchant_id, None);
     }
 }

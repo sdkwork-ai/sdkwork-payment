@@ -86,7 +86,7 @@ impl ProviderCredentialBundle {
     ///
     /// Account rows override env defaults for the matching `provider_code` when secrets resolve.
     pub fn with_provider_account(mut self, account: &ProviderAccountBinding) -> Self {
-        let provider_code = account.provider_code.to_ascii_lowercase();
+        let provider_code = crate::adapter::normalize_provider_code(&account.provider_code);
         match provider_code.as_str() {
             "stripe" => merge_stripe_account(&mut self, account),
             "alipay" => merge_alipay_account(&mut self, account),
@@ -377,5 +377,91 @@ mod tests {
             wechat.notify_url.as_deref(),
             Some("https://pay.example.com/app/v3/api/orders/payments/webhooks/wechat_pay")
         );
+    }
+
+    fn empty_bundle() -> ProviderCredentialBundle {
+        ProviderCredentialBundle {
+            stripe: None,
+            alipay: None,
+            wechat_pay: None,
+            paypal: None,
+            webhook_base_url: None,
+        }
+    }
+
+    fn account_binding(provider_code: &str) -> ProviderAccountBinding {
+        ProviderAccountBinding {
+            provider_code: provider_code.to_owned(),
+            merchant_id: None,
+            environment: "production".to_owned(),
+            secret_ref: "database:primary_secret".to_owned(),
+            webhook_secret_ref: None,
+            certificate_ref: None,
+            primary_secret: None,
+            webhook_secret: None,
+            certificate: None,
+            metadata: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn stripe_account_binding_uses_primary_secret_and_metadata_publishable_key() {
+        let mut account = account_binding(" Stripe ");
+        account.primary_secret = Some("sk_test_account".to_owned());
+        account.webhook_secret = Some("whsec_account".to_owned());
+        account.metadata = serde_json::json!({"publishableKey": "pk_test_account"});
+        let resolved = empty_bundle().with_provider_account(&account);
+        let stripe = resolved.stripe.expect("Stripe database credentials");
+        assert_eq!(stripe.secret_key, "sk_test_account");
+        assert_eq!(stripe.webhook_secret.as_deref(), Some("whsec_account"));
+        assert_eq!(stripe.publishable_key.as_deref(), Some("pk_test_account"));
+
+        // Without a resolvable primary secret the env default stays untouched.
+        let mut secretless = account_binding("stripe");
+        secretless.secret_ref = "database:primary_secret".to_owned();
+        assert!(empty_bundle().with_provider_account(&secretless).stripe.is_none());
+    }
+
+    #[test]
+    fn paypal_account_binding_uses_webhook_secret_slot_and_sandbox_environment() {
+        let mut account = account_binding("paypal");
+        account.environment = "sandbox".to_owned();
+        account.merchant_id = Some("paypal-client-id".to_owned());
+        account.primary_secret = Some("paypal-client-secret".to_owned());
+        account.webhook_secret = Some("WH-webhook-id".to_owned());
+        let resolved = empty_bundle().with_provider_account(&account);
+        let paypal = resolved.paypal.expect("PayPal database credentials");
+        assert_eq!(paypal.client_id, "paypal-client-id");
+        assert_eq!(paypal.client_secret, "paypal-client-secret");
+        assert_eq!(paypal.webhook_id.as_deref(), Some("WH-webhook-id"));
+        assert!(paypal.sandbox);
+    }
+
+    #[test]
+    fn alipay_account_binding_requires_private_key_and_public_key() {
+        let mut account = account_binding("alipay");
+        account.merchant_id = Some("alipay-app-id".to_owned());
+        account.primary_secret = Some("alipay-private-key".to_owned());
+        account.certificate = Some("alipay-public-key".to_owned());
+        account.metadata = serde_json::json!({
+            "notifyUrl": "https://pay.example.com/app/v3/api/orders/payments/webhooks/alipay",
+            "returnUrl": "https://pay.example.com/return"
+        });
+        let resolved = empty_bundle().with_provider_account(&account);
+        let alipay = resolved.alipay.expect("Alipay database credentials");
+        assert_eq!(alipay.app_id, "alipay-app-id");
+        assert_eq!(alipay.private_key_pem, "alipay-private-key");
+        assert_eq!(alipay.alipay_public_key_pem, "alipay-public-key");
+        assert!(!alipay.sandbox);
+        assert_eq!(
+            alipay.notify_url.as_deref(),
+            Some("https://pay.example.com/app/v3/api/orders/payments/webhooks/alipay")
+        );
+
+        // A missing certificate/public key must not register a half-configured adapter.
+        let mut incomplete = account_binding("alipay");
+        incomplete.merchant_id = Some("alipay-app-id".to_owned());
+        incomplete.primary_secret = Some("alipay-private-key".to_owned());
+        assert!(empty_bundle().with_provider_account(&incomplete).alipay.is_none());
     }
 }
