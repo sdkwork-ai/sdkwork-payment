@@ -199,6 +199,12 @@ pub fn stablecoin_asset_for_contract(
         .find(|asset| asset.chain == chain && asset.contract.eq_ignore_ascii_case(contract))
 }
 
+/// Stable ids of every catalogue asset, in catalogue order (for seeds / admin
+/// enumeration).
+pub fn stablecoin_asset_ids() -> Vec<&'static str> {
+    STABLECOIN_ASSETS.iter().map(|asset| asset.asset_id).collect()
+}
+
 /// Checkout payment-method key for a catalogue asset id, e.g.
 /// `usdt_trc20` → `Some("stablecoin_usdt_trc20")`; unknown ids return `None`.
 pub fn stablecoin_payment_method_key(asset_id: &str) -> Option<String> {
@@ -373,6 +379,17 @@ mod tests {
     fn catalogue_assets_are_unique_and_have_sane_decimals() {
         let catalog = stablecoin_asset_catalog();
         assert!(catalog.len() >= 6);
+        assert_eq!(stablecoin_asset_ids(), vec![
+            "usdt_trc20",
+            "usdt_erc20",
+            "usdt_bep20",
+            "usdc_erc20",
+            "usdc_polygon",
+            "usdc_base",
+            "usdc_arbitrum",
+            "usdc_solana",
+        ]);
+        assert_eq!(stablecoin_asset_ids().len(), catalog.len());
         for (index, asset) in catalog.iter().enumerate() {
             assert!(
                 !asset.asset_id.is_empty()

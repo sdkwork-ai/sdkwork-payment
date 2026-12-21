@@ -74,7 +74,8 @@ pub use stablecoin::{
     parse_stablecoin_asset_amount, parse_stablecoin_base_units, stablecoin_asset,
     stablecoin_asset_catalog, stablecoin_asset_for_chain_symbol, stablecoin_asset_for_contract,
     stablecoin_asset_for_payment_method, stablecoin_assets_for_chain,
-    stablecoin_assets_for_symbol, stablecoin_payment_method_key, StablecoinAsset,
+    stablecoin_asset_ids, stablecoin_assets_for_symbol, stablecoin_payment_method_key,
+    StablecoinAsset,
     StablecoinChainFamily, StablecoinDepositMatch,
 };
 pub use webhook_peek::{peek_webhook_routing_fields, WebhookPeekOutcome};
