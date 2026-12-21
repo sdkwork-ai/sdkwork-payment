@@ -13,15 +13,17 @@ embedded service startup rather than overriding the CLI subcommand default.
   Template rows contain no usable credentials or private certificate material.
 - `test`: complete payment catalog plus an active isolated sandbox channel.
 - `production` / `standard`: complete payment catalog and editable PSP templates.
-  Catalog methods and channels are pre-wired and active, but remain hidden from
-  payment routing until their provider account is active. Provider accounts
-  remain inactive and carry realistic production identifiers — Stripe account
-  IDs (`acct_*`), Alipay partner/app IDs, WeChat merchant IDs, app IDs and
-  merchant certificate serial numbers, and the platform callback domain
-  (`api.sdkwork.com`). Replace the referenced database-backed write-only
-  credentials, validate with the dry-run account test, then activate the
-  account; no schema, method, or adapter code changes are required for a live
-  WeChat Pay connection.
+  Catalog methods, channels and bootstrap provider accounts are seeded active
+  (`002_production_templates.sql`, and `006_upgrade_bootstrap_templates.sql`
+  repairs bootstrap-marked rows back to `active`), so the checkout path runs end
+  to end once credentials are configured. The accounts carry realistic
+  production identifiers — Stripe account IDs (`acct_*`), Alipay partner/app
+  IDs, WeChat merchant IDs, app IDs and merchant certificate serial numbers, and
+  the platform callback domain (`api.sdkwork.com`) — but no usable credentials
+  are seeded. Replace the referenced database-backed write-only credentials and
+  validate with the dry-run account test before going live; until then provider
+  calls fail. To hide a method from routing before credentials are ready, set
+  its provider account (or the provider inventory) to `inactive`.
 
 All records are scoped to the platform bootstrap tenant `100001`. Backend-admin
 records use the stable bootstrap administrator organization `100002`; IAM
@@ -42,8 +44,8 @@ editing the seed before first bootstrap) before enabling a live channel. For
 WeChat Pay, the merchant private-key PEM, API v3 key, and platform certificate
 PEM are encrypted into versioned `commerce_payment_provider_credential` rows.
 
-Activation is intentionally a second, status-only update. Save the account as
-`inactive`, run the backend provider-account dry-run, then set `status` to
-`active`. The backend rejects stale tests, remaining bootstrap template
-markers, and activation requests that also change credentials or merchant
-identifiers.
+Activation/deactivation is a status-only update. An operator can set a bootstrap
+account to `inactive` to hide its methods, run the backend provider-account
+dry-run after entering the credentials, then set `status` to `active`. The
+backend rejects stale tests, remaining bootstrap template markers, and
+activation requests that also change credentials or merchant identifiers.
