@@ -87,3 +87,6 @@ tables:
   - name: commerce_payment_deposit_address
     lifecycle_status: active
     owner: sdkwork-payment
+  - name: commerce_payment_chain_observation
+    lifecycle_status: active
+    owner: sdkwork-payment
