@@ -27,6 +27,12 @@ pub(crate) fn app_runtime_subject_from_iam(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
+        // A TENANT login is projected with the tenant-global sentinel `0`.
+        // Treat it exactly like an absent organization so every payment query
+        // scopes to organization_id = '0' rows only — never every organization
+        // of the tenant. An ORGANIZATION login keeps its positive id and sees
+        // only that organization's resources.
+        .filter(|value| *value != "0")
         .map(str::to_owned);
 
     Ok(AppRuntimeSubject {
