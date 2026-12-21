@@ -327,7 +327,13 @@ fn provider_payment_query_state(
             _ => ProviderPaymentQueryState::Pending,
         },
         "wechat_pay" => match status.as_str() {
-            "success" => ProviderPaymentQueryState::Succeeded,
+            // `REFUND` means the capture succeeded and a refund (full or
+            // partial) exists: as a payment-intent state it is still Succeeded,
+            // matching the webhook mapping where `refund` never downgrades the
+            // attempt. Falling through to Pending made reconciliation report a
+            // refunded WeChat payment as "provider pending" against a local
+            // succeeded attempt.
+            "success" | "refund" => ProviderPaymentQueryState::Succeeded,
             "closed" | "revoked" | "payerror" => ProviderPaymentQueryState::Canceled,
             _ => ProviderPaymentQueryState::Pending,
         },
@@ -850,6 +856,29 @@ mod tests {
         );
         assert_eq!(query.amount_minor, None);
         assert_eq!(query.currency, None);
+    }
+
+    #[test]
+    fn wechat_refunded_trade_state_is_still_a_successful_payment_query() {
+        let query = provider_payment_query(
+            "wechat_pay",
+            Some("REFUND".to_owned()),
+            &serde_json::json!({
+                "trade_state": "REFUND",
+                "amount": {"total": 100, "currency": "CNY", "refund": 100}
+            }),
+        );
+        assert_eq!(query.state, ProviderPaymentQueryState::Succeeded);
+        assert_eq!(query.amount_minor, Some(100));
+        assert_eq!(query.currency.as_deref(), Some("CNY"));
+        assert_eq!(
+            provider_payment_query_state("wechat_pay", Some("CLOSED")),
+            ProviderPaymentQueryState::Canceled
+        );
+        assert_eq!(
+            provider_payment_query_state("wechat_pay", Some("USERPAYING")),
+            ProviderPaymentQueryState::Pending
+        );
     }
 
     #[test]
