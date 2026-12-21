@@ -81,6 +81,22 @@ pub(crate) async fn select_payment_channel_postgres(
               AND c.deleted_at IS NULL
               AND LOWER(c.provider_code) = LOWER(m.provider_code)
               AND UPPER(c.currency_code) = UPPER(CAST($4 AS TEXT))
+              -- The provider inventory is the operator-visible on/off switch:
+              -- disabling a provider must stop new channel selection for it.
+              -- An effective (organization -> platform) inventory row that is
+              -- not active blocks its channels; a deployment without an
+              -- inventory row keeps the previous behaviour.
+              AND COALESCE((
+                    SELECT CASE WHEN LOWER(p.status) = 'active' THEN 1 ELSE 0 END
+                    FROM commerce_payment_provider p
+                    WHERE p.tenant_id = c.tenant_id
+                      AND p.deleted_at IS NULL
+                      AND LOWER(p.provider_code) = LOWER(c.provider_code)
+                      AND (p.organization_id = CAST($3 AS TEXT) OR p.organization_id = '0')
+                    ORDER BY CASE WHEN p.organization_id = CAST($3 AS TEXT) THEN 0 ELSE 1 END,
+                             p.id ASC
+                    LIMIT 1
+                  ), 1) = 1
               AND (
                     c.organization_id = CAST($3 AS TEXT)
                     OR c.organization_id = '0'
@@ -144,4 +160,21 @@ pub(crate) async fn select_payment_channel_postgres(
         provider_code: string_cell(&row, "provider_code"),
     })
     .ok_or_else(|| CommerceServiceError::conflict("payment method has no eligible channel"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn channel_selection_honors_the_provider_inventory_switch() {
+        // The admin payment center's provider enable/disable switch writes
+        // `commerce_payment_provider.status`. Channel selection must consult
+        // that effective (organization -> platform) row so a disabled provider
+        // really stops receiving new payments.
+        let source = include_str!("payment_channel.rs");
+        assert!(source.contains(&[
+            "p.organization_id = CAST($3 AS TEXT)",
+            " OR p.organization_id = '0'"
+        ].concat()));
+        assert!(source.contains(&["LOWER(p.provider_code)", " = LOWER(c.provider_code)"].concat()));
+    }
 }

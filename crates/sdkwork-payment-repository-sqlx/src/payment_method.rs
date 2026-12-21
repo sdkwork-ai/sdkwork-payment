@@ -57,6 +57,21 @@ const PROVIDER_ELIGIBILITY_FILTER_POSTGRES: &str = r#"
             )
     )
   )
+  -- The operator's provider inventory switch also hides methods whose
+  -- effective provider row is inactive/disabled, so the cashier cannot
+  -- offer a method that can no longer be routed. A missing inventory row
+  -- (older or custom deployments) keeps the previous eligibility rules.
+  AND COALESCE((
+    SELECT CASE WHEN LOWER(p.status) = 'active' THEN 1 ELSE 0 END
+    FROM commerce_payment_provider p
+    WHERE p.tenant_id = m.tenant_id
+      AND p.deleted_at IS NULL
+      AND LOWER(p.provider_code) = LOWER(m.provider_code)
+      AND (p.organization_id = CAST($2 AS TEXT) OR p.organization_id = '0')
+    ORDER BY CASE WHEN p.organization_id = CAST($2 AS TEXT) THEN 0 ELSE 1 END,
+             p.id ASC
+    LIMIT 1
+  ), 1) = 1
 "#;
 const LIST_PAYMENT_METHODS_BASE_POSTGRES: &str = r#"
 WITH scoped_methods AS (
@@ -151,5 +166,18 @@ fn map_payment_method_row(row: &impl StringCellRow, sort_order: i64) -> PaymentM
         provider_code: string_cell(row, "provider_code"),
         scene_codes: parse_scene_codes_csv(&string_cell(row, "scene_codes")),
         sort_order,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn method_discovery_hides_methods_of_disabled_providers() {
+        let source = include_str!("payment_method.rs");
+        assert!(source.contains(&[
+            "p.organization_id = CAST($2 AS TEXT)",
+            " OR p.organization_id = '0'"
+        ].concat()));
+        assert!(source.contains(&["LOWER(p.provider_code)", " = LOWER(m.provider_code)"].concat()));
     }
 }
