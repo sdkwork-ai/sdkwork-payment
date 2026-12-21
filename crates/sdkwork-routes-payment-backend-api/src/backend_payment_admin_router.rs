@@ -3759,6 +3759,14 @@ async fn upsert_route_rule_inner(
         Ok(value) => value,
         Err(response) => return response,
     };
+    if let Err(message) = ensure_route_rule_dimensions_supported(
+        body.purchase_type.as_deref(),
+        body.country_code.as_deref(),
+        body.user_segment.as_deref(),
+        body.risk_level.as_deref(),
+    ) {
+        return validation(ctx, message);
+    }
     let payload = BackendRouteRulePayload {
         id: route_rule_id,
         tenant_id: subject.tenant_id,
@@ -4796,6 +4804,35 @@ fn validate_optional_minor_units(
         }
     }
 }
+
+/// Route-rule dimensions the payment channel selector cannot evaluate today.
+///
+/// `select_payment_channel_postgres` only matches currency, client platform,
+/// amount range and the active window; a rule carrying `purchase_type`,
+/// `country_code`, `user_segment` or `risk_level` can never be chosen. Storing
+/// such a rule produced an apparently-active rule that was a silent no-op, so
+/// reject the values at the admin boundary with an explicit message.
+fn ensure_route_rule_dimensions_supported(
+    purchase_type: Option<&str>,
+    country_code: Option<&str>,
+    user_segment: Option<&str>,
+    risk_level: Option<&str>,
+) -> Result<(), String> {
+    for (field, value) in [
+        ("purchaseType", purchase_type),
+        ("countryCode", country_code),
+        ("userSegment", user_segment),
+        ("riskLevel", risk_level),
+    ] {
+        if value.map(str::trim).is_some_and(|value| !value.is_empty()) {
+            return Err(format!(
+                "{field} is not supported by payment channel routing yet; leave it empty"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Accepts an operator-supplied lifecycle status from a bounded vocabulary.
 ///
 /// The table enforces the same values with a CHECK constraint, but letting a typo
@@ -5213,5 +5250,38 @@ mod generated_account_no_tests {
             super::ADMIN_ACTIVE_STATUSES
         )
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod route_rule_dimension_tests {
+    use super::ensure_route_rule_dimensions_supported;
+
+    #[test]
+    fn unsupported_route_rule_dimensions_fail_closed() {
+        assert!(ensure_route_rule_dimensions_supported(None, None, None, None).is_ok());
+        assert!(ensure_route_rule_dimensions_supported(
+            Some("  "),
+            Some(""),
+            None,
+            Some(" ")
+        )
+        .is_ok());
+        for (purchase_type, country_code, user_segment, risk_level) in [
+            (Some("membership"), None, None, None),
+            (None, Some("CN"), None, None),
+            (None, None, Some("vip"), None),
+            (None, None, None, Some("low")),
+        ] {
+            assert!(
+                ensure_route_rule_dimensions_supported(
+                    purchase_type,
+                    country_code,
+                    user_segment,
+                    risk_level
+                )
+                .is_err()
+            );
+        }
     }
 }
