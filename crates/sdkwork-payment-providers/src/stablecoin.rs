@@ -199,6 +199,17 @@ pub fn stablecoin_asset_for_contract(
         .find(|asset| asset.chain == chain && asset.contract.eq_ignore_ascii_case(contract))
 }
 
+/// All catalogue assets of one token symbol (case-insensitive), e.g. `USDT` →
+/// `usdt_trc20`, `usdt_erc20`, `usdt_bep20` — the chains a cashier can offer
+/// for that stablecoin.
+pub fn stablecoin_assets_for_symbol(symbol: &str) -> Vec<&'static StablecoinAsset> {
+    let normalized = symbol.trim().to_ascii_lowercase();
+    STABLECOIN_ASSETS
+        .iter()
+        .filter(|asset| asset.symbol.to_ascii_lowercase() == normalized)
+        .collect()
+}
+
 /// Looks up a catalogue asset by chain and token symbol (both
 /// case-insensitive), e.g. `("tron", "usdt")`.
 pub fn stablecoin_asset_for_chain_symbol(
@@ -596,6 +607,34 @@ mod tests {
         assert!(classify_stablecoin_deposit("12500000", "12.5").is_err());
         assert!(classify_stablecoin_deposit("", "1").is_err());
         assert!(compare_stablecoin_base_units("-1", "1").is_err());
+    }
+
+    #[test]
+    fn symbol_grouping_lists_every_chain_for_the_stablecoin() {
+        let usdt: Vec<&str> = stablecoin_assets_for_symbol(" usdt ")
+            .into_iter()
+            .map(|asset| asset.asset_id)
+            .collect();
+        assert_eq!(usdt, vec!["usdt_trc20", "usdt_erc20", "usdt_bep20"]);
+        let usdc: Vec<&str> = stablecoin_assets_for_symbol("USDC")
+            .into_iter()
+            .map(|asset| asset.asset_id)
+            .collect();
+        assert_eq!(
+            usdc,
+            vec![
+                "usdc_erc20",
+                "usdc_polygon",
+                "usdc_base",
+                "usdc_arbitrum",
+                "usdc_solana"
+            ]
+        );
+        assert!(stablecoin_assets_for_symbol("dai").is_empty());
+        assert!(stablecoin_assets_for_symbol("").is_empty());
+        // Every catalogue asset belongs to exactly one symbol group.
+        let grouped = stablecoin_assets_for_symbol("usdt").len() + stablecoin_assets_for_symbol("usdc").len();
+        assert_eq!(grouped, stablecoin_asset_catalog().len());
     }
 
     #[test]
