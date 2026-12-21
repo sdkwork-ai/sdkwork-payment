@@ -181,6 +181,24 @@ pub fn stablecoin_assets_for_chain(chain: &str) -> Vec<&'static StablecoinAsset>
         .collect()
 }
 
+/// Resolves the catalogue asset for an on-chain token contract (EVM/TRON) or
+/// mint address (Solana) observed on `chain`. Contract comparison is
+/// case-insensitive; the chain must match so the same EVM address on another
+/// chain never resolves to a different asset.
+pub fn stablecoin_asset_for_contract(
+    chain: &str,
+    contract: &str,
+) -> Option<&'static StablecoinAsset> {
+    let chain = chain.trim().to_ascii_lowercase();
+    let contract = contract.trim();
+    if contract.is_empty() {
+        return None;
+    }
+    STABLECOIN_ASSETS
+        .iter()
+        .find(|asset| asset.chain == chain && asset.contract.eq_ignore_ascii_case(contract))
+}
+
 /// Looks up a catalogue asset by chain and token symbol (both
 /// case-insensitive), e.g. `("tron", "usdt")`.
 pub fn stablecoin_asset_for_chain_symbol(
@@ -445,6 +463,39 @@ mod tests {
                 StablecoinChainFamily::Evm,
                 "{asset_id}"
             );
+        }
+    }
+
+    #[test]
+    fn contract_lookup_matches_chain_and_token_contract() {
+        assert_eq!(
+            stablecoin_asset_for_contract("ethereum", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
+                .map(|a| a.asset_id),
+            Some("usdc_erc20")
+        );
+        assert_eq!(
+            stablecoin_asset_for_contract("TRON", "tr7nhqjekqxgtci8q8zy4pl8otszgjlj6t")
+                .map(|a| a.asset_id),
+            Some("usdt_trc20")
+        );
+        assert_eq!(
+            stablecoin_asset_for_contract("solana", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
+                .map(|a| a.asset_id),
+            Some("usdc_solana")
+        );
+        // Same contract on the wrong chain must not resolve.
+        assert!(stablecoin_asset_for_contract(
+            "polygon",
+            "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+        )
+        .is_none());
+        assert!(stablecoin_asset_for_contract("ethereum", "").is_none());
+        assert!(stablecoin_asset_for_contract("ethereum", "0x0000000000000000000000000000000000000000").is_none());
+        // Every catalogue asset resolves through its own (chain, contract).
+        for asset in stablecoin_asset_catalog() {
+            let found = stablecoin_asset_for_contract(asset.chain, asset.contract)
+                .expect("catalogue contract resolves");
+            assert_eq!(found.asset_id, asset.asset_id);
         }
     }
 
