@@ -436,6 +436,18 @@ pub fn stablecoin_observation_matches_intent(
             .eq_ignore_ascii_case(expected_deposit_address)
 }
 
+/// Confirmation depth of a deposit observed in `observed_block` at
+/// `latest_block`: the observed block itself counts as 1. Returns `None` when
+/// the observed block is not yet on the current canonical chain height
+/// (reorg / stale indexer view) so callers never invent confirmations.
+#[must_use]
+pub fn stablecoin_confirmation_depth(observed_block: u64, latest_block: u64) -> Option<u32> {
+    if latest_block < observed_block {
+        return None;
+    }
+    u32::try_from(latest_block - observed_block + 1).ok()
+}
+
 /// Whether a matched stablecoin deposit can settle the intent automatically:
 /// the amount must be exact or overpaid (underpaid goes to tolerance/review)
 /// and the confirmation state must be `Confirmed`.
@@ -801,6 +813,28 @@ mod tests {
             StablecoinDepositMatch::Exact,
             StablecoinConfirmationState::Confirming
         ));
+    }
+
+    #[test]
+    fn confirmation_depth_counts_the_observed_block_and_rejects_stale_views() {
+        assert_eq!(stablecoin_confirmation_depth(100, 100), Some(1));
+        assert_eq!(stablecoin_confirmation_depth(100, 118), Some(19));
+        assert_eq!(stablecoin_confirmation_depth(100, 130), Some(31));
+        assert_eq!(stablecoin_confirmation_depth(100, 99), None);
+        // Depth feeds the confirmation state machine: 19 confirmations on
+        // TRC-20 meets the threshold, 18 does not.
+        let depth = stablecoin_confirmation_depth(100, 118).expect("depth");
+        assert_eq!(depth, 19);
+        assert_eq!(
+            stablecoin_observation_status(stablecoin_confirmation_state(depth, 19)),
+            "confirmed"
+        );
+        let depth = stablecoin_confirmation_depth(100, 117).expect("depth");
+        assert_eq!(depth, 18);
+        assert_eq!(
+            stablecoin_observation_status(stablecoin_confirmation_state(depth, 19)),
+            "confirming"
+        );
     }
 
     #[test]
