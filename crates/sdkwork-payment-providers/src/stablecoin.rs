@@ -448,6 +448,20 @@ pub fn stablecoin_confirmation_depth(observed_block: u64, latest_block: u64) -> 
     u32::try_from(latest_block - observed_block + 1).ok()
 }
 
+/// Watcher decision for an observation at `observed_block` when the chain is
+/// at `latest_block`: confirmation depth → confirmation state for the asset's
+/// `required` threshold. `None` when the latest height is behind the observed
+/// block (reorg / stale indexer view).
+#[must_use]
+pub fn stablecoin_depth_progress(
+    observed_block: u64,
+    latest_block: u64,
+    required: u32,
+) -> Option<StablecoinConfirmationState> {
+    stablecoin_confirmation_depth(observed_block, latest_block)
+        .map(|depth| stablecoin_confirmation_state(depth, required))
+}
+
 /// Whether a matched stablecoin deposit can settle the intent automatically:
 /// the amount must be exact or overpaid (underpaid goes to tolerance/review)
 /// and the confirmation state must be `Confirmed`.
@@ -835,6 +849,20 @@ mod tests {
             stablecoin_observation_status(stablecoin_confirmation_state(depth, 19)),
             "confirming"
         );
+        assert_eq!(
+            stablecoin_depth_progress(100, 118, 19),
+            Some(StablecoinConfirmationState::Confirmed)
+        );
+        assert_eq!(
+            stablecoin_depth_progress(100, 117, 19),
+            Some(StablecoinConfirmationState::Confirming)
+        );
+        // The observed block itself counts as one confirmation → Confirming.
+        assert_eq!(
+            stablecoin_depth_progress(100, 100, 19),
+            Some(StablecoinConfirmationState::Confirming)
+        );
+        assert_eq!(stablecoin_depth_progress(100, 99, 19), None);
     }
 
     #[test]
