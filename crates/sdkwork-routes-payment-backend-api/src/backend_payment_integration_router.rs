@@ -2783,10 +2783,11 @@ async fn submit_test_payment_refund(
         &context.provider_code,
         &context.out_trade_no,
         context.provider_transaction_id.as_deref(),
-        &refund.refund_no,
-        &refund.amount,
-        &total_amount,
-        reason_code,
+            &refund.refund_no,
+            &refund.amount,
+            &total_amount,
+            Some(refund.currency_code.as_str()),
+            reason_code,
         refund_notify_url.as_deref(),
     )
     .await

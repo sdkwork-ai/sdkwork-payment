@@ -14,6 +14,7 @@ pub fn peek_webhook_routing_fields(provider_code: &str, body: &[u8]) -> WebhookP
         "stripe" => peek_stripe(body),
         "alipay" => peek_alipay(body),
         "paypal" => peek_paypal(body),
+        "adyen" => peek_adyen(body),
         "wechat_pay" => WebhookPeekOutcome {
             out_trade_no: None,
             merchant_id: None,
@@ -45,6 +46,31 @@ fn peek_paypal(body: &[u8]) -> WebhookPeekOutcome {
     WebhookPeekOutcome {
         out_trade_no: custom_id,
         merchant_id: None,
+    }
+}
+
+/// Adyen standard webhooks carry the merchant reference and merchant account
+/// on each `NotificationRequestItem`.
+fn peek_adyen(body: &[u8]) -> WebhookPeekOutcome {
+    let Ok(payload) = serde_json::from_slice::<Value>(body) else {
+        return WebhookPeekOutcome {
+            out_trade_no: None,
+            merchant_id: None,
+        };
+    };
+    let item = payload
+        .pointer("/notificationItems/0/NotificationRequestItem")
+        .filter(|value| value.is_object());
+    let field = |key: &str| {
+        item.and_then(|item| item.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    WebhookPeekOutcome {
+        out_trade_no: field("merchantReference"),
+        merchant_id: field("merchantAccountCode"),
     }
 }
 
@@ -146,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn peek_normalizes_provider_codes_and_never_guesses_for_wechat() {
+fn peek_normalizes_provider_codes_and_never_guesses_for_wechat() {
         let body = b"out_trade_no=OT-1&app_id=APP-1";
         let peek = peek_webhook_routing_fields(" Alipay ", body);
         assert_eq!(peek.out_trade_no.as_deref(), Some("OT-1"));
@@ -155,5 +181,25 @@ mod tests {
         let wechat = peek_webhook_routing_fields("WeChat-Pay", body);
         assert_eq!(wechat.out_trade_no, None);
         assert_eq!(wechat.merchant_id, None);
+}
+
+    #[test]
+    fn peek_adyen_reads_merchant_reference_and_account() {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "notificationItems": [{
+                "NotificationRequestItem": {
+                    "merchantReference": "OT-ADYEN-1",
+                    "merchantAccountCode": "TestMerchant"
+                }
+            }]
+        }))
+        .expect("body");
+        let peek = peek_webhook_routing_fields(" Adyen ", &body);
+        assert_eq!(peek.out_trade_no.as_deref(), Some("OT-ADYEN-1"));
+        assert_eq!(peek.merchant_id.as_deref(), Some("TestMerchant"));
+        assert_eq!(
+            peek_webhook_routing_fields("adyen", b"not-json").out_trade_no,
+            None
+        );
     }
 }

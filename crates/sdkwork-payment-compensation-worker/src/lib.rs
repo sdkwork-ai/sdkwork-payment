@@ -553,6 +553,7 @@ async fn reconcile_refund(
                 &refund.refund_no,
                 &context.refund_amount,
                 &context.total_amount,
+                Some(refund.currency_code.as_str()),
                 context.reason_code.clone(),
                 context.refund_notify_url.as_deref(),
             )

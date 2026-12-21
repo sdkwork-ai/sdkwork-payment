@@ -1,6 +1,7 @@
 //! Payment service provider adapters for Stripe, Alipay, and WeChat Pay.
 
 mod adapter;
+mod adyen;
 mod alipay;
 mod checkout;
 mod credential_cipher;
@@ -30,6 +31,7 @@ pub use adapter::{
     PaymentProviderOperationOutcome, PaymentQueryPaymentIntentRequest, PaymentQueryRefundRequest,
 };
 pub use adapter::{PaymentNormalizeWebhookRequest, PaymentVerifyWebhookRequest};
+pub use adyen::{AdyenPaymentProviderAdapter, AdyenPaymentProviderConfig};
 pub use checkout::{enrich_pay_owner_order_outcome, CheckoutContext};
 pub use money::{
     ensure_currency_supported, major_decimal_to_minor, money_to_minor,

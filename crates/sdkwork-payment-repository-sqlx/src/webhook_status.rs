@@ -45,6 +45,17 @@ pub fn map_provider_payment_status(provider_code: &str, raw_status: &str) -> Opt
             "created" | "saved" | "approved" | "pending" => Some("pending"),
             _ => None,
         },
+        // Adyen standard webhook statuses produced by the Adyen adapter's
+        // normalize layer (AUTHORISATION/CAPTURE/CANCELLATION events).
+        "adyen" => match status.as_str() {
+            "authorised" | "captured" | "settled" => Some("succeeded"),
+            "refused" | "failed" | "error" | "capture_failed" | "cancellation_failed" => {
+                Some("failed")
+            }
+            "cancelled" | "canceled" => Some("canceled"),
+            "pending" | "received" => Some("pending"),
+            _ => None,
+        },
         // The sandbox provider mirrors WeChat-style statuses so local
         // development can simulate a PSP payment-success webhook end to end.
         "sandbox" => match status.as_str() {
@@ -98,6 +109,14 @@ pub fn map_provider_refund_status(provider_code: &str, raw_status: &str) -> Opti
             "failed" | "cancelled" | "canceled" | "declined" | "denied" | "expired" | "voided" => {
                 Some("failed")
             }
+            _ => None,
+        },
+        // Adyen refund events (the adapter's normalize layer emits
+        // refund_succeeded/refund_failed from the REFUND event's success flag).
+        "adyen" => match status.as_str() {
+            "refund_succeeded" | "refunded" | "succeeded" => Some("succeeded"),
+            "refund_failed" | "failed" | "cancelled" | "canceled" | "refused" => Some("failed"),
+            "refund_processing" | "processing" | "pending" | "received" => Some("processing"),
             _ => None,
         },
         // The sandbox provider mirrors WeChat-style refund statuses so local
@@ -186,6 +205,42 @@ mod tests {
             map_provider_refund_status("sandbox", "CLOSED"),
             Some("failed")
         );
+    }
+
+    #[test]
+    fn maps_adyen_payment_and_refund_statuses() {
+        assert_eq!(
+            map_provider_payment_status("adyen", "authorised"),
+            Some("succeeded")
+        );
+        assert_eq!(
+            map_provider_payment_status("adyen", "captured"),
+            Some("succeeded")
+        );
+        assert_eq!(
+            map_provider_payment_status("adyen", "refused"),
+            Some("failed")
+        );
+        assert_eq!(
+            map_provider_payment_status("adyen", "cancelled"),
+            Some("canceled")
+        );
+        // Refund vocabulary never leaks into the payment status mapping.
+        assert_eq!(map_provider_payment_status("adyen", "refund_succeeded"), None);
+
+        assert_eq!(
+            map_provider_refund_status("adyen", "refund_succeeded"),
+            Some("succeeded")
+        );
+        assert_eq!(
+            map_provider_refund_status("adyen", "refund_failed"),
+            Some("failed")
+        );
+        assert_eq!(
+            map_provider_refund_status("adyen", "refund_processing"),
+            Some("processing")
+        );
+        assert_eq!(map_provider_refund_status("adyen", "authorised"), None);
     }
 
     #[test]

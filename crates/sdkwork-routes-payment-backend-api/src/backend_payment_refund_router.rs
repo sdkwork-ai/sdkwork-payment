@@ -1011,6 +1011,7 @@ async fn submit_with_account(
         refund.refund_no(),
         &refund_amount,
         &total_amount,
+        Some(refund.currency_code()),
         reason_code,
         refund_notify_url.as_deref(),
     )
@@ -1022,6 +1023,7 @@ trait RefundSubmission {
     fn payment_attempt_id(&self) -> &str;
     fn refund_no(&self) -> &str;
     fn status(&self) -> &str;
+    fn currency_code(&self) -> &str;
 }
 
 impl RefundSubmission for RefundView {
@@ -1037,6 +1039,9 @@ impl RefundSubmission for RefundView {
     fn status(&self) -> &str {
         &self.status
     }
+    fn currency_code(&self) -> &str {
+        self.currency_code.as_str()
+    }
 }
 
 impl RefundSubmission for BackendRefundView {
@@ -1051,6 +1056,9 @@ impl RefundSubmission for BackendRefundView {
     }
     fn status(&self) -> &str {
         &self.status
+    }
+    fn currency_code(&self) -> &str {
+        &self.currency_code
     }
 }
 

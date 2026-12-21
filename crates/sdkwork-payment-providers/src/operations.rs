@@ -125,6 +125,7 @@ pub async fn create_provider_refund(
     refund_no: &str,
     refund_amount: &CommerceMoney,
     total_amount: &CommerceMoney,
+    currency: Option<&str>,
     reason: Option<String>,
     refund_notify_url: Option<&str>,
 ) -> Result<ProviderRefundSubmissionState, CommerceServiceError> {
@@ -150,6 +151,10 @@ pub async fn create_provider_refund(
             payment_intent_id: Some(payment_reference.to_owned()),
             refund_no: Some(refund_no.to_owned()),
             amount_minor: Some(amount_minor),
+            currency: currency
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_ascii_uppercase),
             reason,
             notify_url,
             metadata: json!({
@@ -216,6 +221,19 @@ pub async fn query_provider_payment_intent(
             "payment provider {provider_code} is not configured"
         ))
     })?;
+    // Webhook-driven channels (e.g. Adyen) have no server-side payment status
+    // query. That is a declared capability gap, not a provider outage: fail
+    // with an explicit unsupported-capability error instead of invoking an
+    // unimplemented adapter operation and surfacing provider_unavailable.
+    if !adapter
+        .capabilities()
+        .operations
+        .contains(&PaymentAdapterOperation::QueryPaymentIntent)
+    {
+        return Err(CommerceServiceError::unsupported_capability(format!(
+            "payment provider {provider_code} does not support payment intent queries"
+        )));
+    }
     let query_reference = match provider_code.as_str() {
         // Stripe requires the native `pi_` resource id; the merchant order no
         // is only a fallback for pre-submission diagnostics.
@@ -463,6 +481,18 @@ pub async fn query_provider_refund_facts(
             "payment provider {provider_code} is not configured"
         ))
     })?;
+    // Same capability gate as payment queries: webhook-driven channels do not
+    // expose a refund status query API, which is a declared capability gap and
+    // must not be reported as a provider outage.
+    if !adapter
+        .capabilities()
+        .operations
+        .contains(&PaymentAdapterOperation::QueryRefund)
+    {
+        return Err(CommerceServiceError::unsupported_capability(format!(
+            "payment provider {provider_code} does not support refund queries"
+        )));
+    }
     let refund_id = provider_transaction_id
         .filter(|value| provider_code == "stripe" && value.starts_with("re_"))
         .map(str::to_owned);
@@ -579,6 +609,15 @@ fn provider_refund_submission_state(
             // query/submission path in parity so a failed refund does not stay
             // Processing and reserved forever.
             "failed" | "failure" | "refund_failed" | "refund_fail" | "trade_closed" => {
+                ProviderRefundSubmissionState::Failed
+            }
+            _ => ProviderRefundSubmissionState::Processing,
+        },
+        // Adyen refund create responses report `status: received`; the final
+        // outcome arrives through REFUND webhooks (refund_succeeded/refund_failed).
+        "adyen" => match status.as_str() {
+            "refund_succeeded" | "refunded" | "succeeded" => ProviderRefundSubmissionState::Succeeded,
+            "refund_failed" | "failed" | "cancelled" | "canceled" | "refused" => {
                 ProviderRefundSubmissionState::Failed
             }
             _ => ProviderRefundSubmissionState::Processing,
@@ -740,6 +779,18 @@ mod tests {
         assert_eq!(
             provider_refund_submission_state("alipay", Some("REFUND_PROCESSING")),
             ProviderRefundSubmissionState::Processing
+        );
+        assert_eq!(
+            provider_refund_submission_state("adyen", Some("received")),
+            ProviderRefundSubmissionState::Processing
+        );
+        assert_eq!(
+            provider_refund_submission_state("adyen", Some("refund_succeeded")),
+            ProviderRefundSubmissionState::Succeeded
+        );
+        assert_eq!(
+            provider_refund_submission_state("adyen", Some("refund_failed")),
+            ProviderRefundSubmissionState::Failed
         );
         assert_eq!(
             provider_refund_submission_state("stripe", Some("unknown-new-status")),

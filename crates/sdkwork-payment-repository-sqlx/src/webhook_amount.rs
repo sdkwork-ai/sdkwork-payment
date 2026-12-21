@@ -101,6 +101,24 @@ pub fn extract_notified_payment_amount(
                 .filter(|value| !value.is_empty());
             Some(NotifiedWebhookAmount { minor, currency })
         }
+        // Adyen standard webhooks carry the notified amount as an integer in
+        // minor units plus the ISO currency. The adapter's normalize layer
+        // returns the NotificationRequestItem itself (top-level `amount`);
+        // the raw envelope (`notificationItems[0].NotificationRequestItem`)
+        // is accepted as well.
+        "adyen" => {
+            let item = payload
+                .pointer("/notificationItems/0/NotificationRequestItem")
+                .unwrap_or(payload);
+            let amount = item.get("amount")?;
+            let minor = amount.get("value").and_then(Value::as_i64)?;
+            let currency = amount
+                .get("currency")
+                .and_then(Value::as_str)
+                .map(|value| value.trim().to_ascii_uppercase())
+                .filter(|value| !value.is_empty());
+            Some(NotifiedWebhookAmount { minor, currency })
+        }
         _ => None,
     }
 }
@@ -304,10 +322,33 @@ mod tests {
             None,
             extract_internal_converged_payment_amount(&json!({ "source": "payment-convergence" }))
         );
-        assert_eq!(
-            Some(9900),
-            extract_internal_converged_payment_amount(&json!({ "amount": 9900 }))
-                .map(|value| value.minor)
-        );
+    assert_eq!(
+        Some(9900),
+        extract_internal_converged_payment_amount(&json!({ "amount": 9900 }))
+            .map(|value| value.minor)
+    );
+}
+
+    #[test]
+    fn adyen_notification_amount_is_minor_units_with_currency() {
+        let raw = json!({
+            "notificationItems": [{
+                "NotificationRequestItem": {
+                    "amount": { "value": 1250, "currency": "EUR" }
+                }
+            }]
+        });
+        let facts = extract_notified_payment_amount("adyen", &raw).expect("adyen amount");
+        assert_eq!(facts.minor, 1250);
+        assert_eq!(facts.currency.as_deref(), Some("EUR"));
+
+        // The adapter's normalized payload puts the NotificationRequestItem
+        // itself at the top level.
+        let flat = json!({ "amount": { "value": 500, "currency": "USD" } });
+        let facts = extract_notified_payment_amount("adyen", &flat).expect("flat adyen amount");
+        assert_eq!(facts.minor, 500);
+        assert_eq!(facts.currency.as_deref(), Some("USD"));
+
+        assert!(extract_notified_payment_amount("adyen", &json!({})).is_none());
     }
 }

@@ -163,11 +163,12 @@ pub fn declared_provider_capabilities(
     provider_code: &str,
 ) -> Option<&'static PaymentProviderCapabilities> {
     let normalized = normalize_provider_code(provider_code);
-    let capabilities: [&'static PaymentProviderCapabilities; 5] = [
+    let capabilities: [&'static PaymentProviderCapabilities; 6] = [
         crate::stripe::stripe_capabilities(),
         crate::alipay::alipay_capabilities(),
         crate::wechat_pay::wechat_pay_capabilities(),
         crate::paypal::paypal_capabilities(),
+        crate::adyen::adyen_capabilities(),
         crate::sandbox_webhook::sandbox_capabilities(),
     ];
     capabilities
@@ -178,7 +179,7 @@ pub fn declared_provider_capabilities(
 
 /// Provider codes with a static adapter declaration, sorted.
 pub fn declared_provider_codes() -> Vec<&'static str> {
-    let mut codes = vec!["alipay", "paypal", "sandbox", "stripe", "wechat_pay"];
+    let mut codes = vec!["adyen", "alipay", "paypal", "sandbox", "stripe", "wechat_pay"];
     codes.sort_unstable();
     codes
 }
@@ -283,6 +284,11 @@ pub struct PaymentCreateRefundRequest {
     pub payment_intent_id: Option<String>,
     pub refund_no: Option<String>,
     pub amount_minor: Option<i64>,
+    /// ISO currency of the refunded amount for channels whose refund contract
+    /// carries one (Adyen requires `amount.currency` on refunds). Callers pass
+    /// the refund's own currency; channels whose refund API derives it from the
+    /// original payment (Stripe/PayPal/WeChat/Alipay) ignore it.
+    pub currency: Option<String>,
     pub reason: Option<String>,
     /// Refund-result callback URL for channels whose refund contract carries
     /// one (`RefundNotifyCapability::DedicatedUrl`). Channels that deliver

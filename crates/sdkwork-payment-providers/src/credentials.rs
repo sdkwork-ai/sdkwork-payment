@@ -2,7 +2,9 @@ use crate::notify_url::{
     build_order_payment_webhook_url, build_provider_notify_urls, provider_supports_refund_notify,
     NotifyFamily, ProviderNotifyUrls,
 };
-use crate::registry::{AlipayRegistryConfig, PayPalRegistryConfig, WeChatPayRegistryConfig};
+use crate::registry::{
+    AdyenRegistryConfig, AlipayRegistryConfig, PayPalRegistryConfig, WeChatPayRegistryConfig,
+};
 use crate::stripe::StripePaymentProviderConfig;
 use crate::wechat_pay::WeChatPaySignVerifyMode;
 
@@ -37,6 +39,7 @@ pub struct ProviderCredentialBundle {
     pub alipay: Option<AlipayRegistryConfig>,
     pub wechat_pay: Option<WeChatPayRegistryConfig>,
     pub paypal: Option<PayPalRegistryConfig>,
+    pub adyen: Option<AdyenRegistryConfig>,
     pub webhook_base_url: Option<String>,
 }
 
@@ -47,6 +50,7 @@ impl ProviderCredentialBundle {
             alipay: load_alipay(),
             wechat_pay: load_wechat_pay(),
             paypal: load_paypal(),
+            adyen: load_adyen(),
             webhook_base_url: load_webhook_base_url(),
         }
     }
@@ -92,6 +96,7 @@ impl ProviderCredentialBundle {
             "alipay" => merge_alipay_account(&mut self, account),
             "wechat_pay" => merge_wechat_account(&mut self, account),
             "paypal" => merge_paypal_account(&mut self, account),
+            "adyen" => merge_adyen_account(&mut self, account),
             _ => {}
         }
         self
@@ -150,6 +155,18 @@ fn load_paypal() -> Option<PayPalRegistryConfig> {
         client_secret: env_required("PAYPAL_CLIENT_SECRET")?,
         webhook_id: env_optional("PAYPAL_WEBHOOK_ID"),
         sandbox: env_optional("PAYPAL_SANDBOX")
+            .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+            .unwrap_or(false),
+    })
+}
+
+fn load_adyen() -> Option<AdyenRegistryConfig> {
+    Some(AdyenRegistryConfig {
+        api_key: env_required("ADYEN_API_KEY")?,
+        merchant_account: env_required("ADYEN_MERCHANT_ACCOUNT")?,
+        hmac_webhook_secret: env_optional("ADYEN_HMAC_WEBHOOK_SECRET"),
+        return_url: env_optional("ADYEN_RETURN_URL"),
+        sandbox: env_optional("ADYEN_SANDBOX")
             .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
             .unwrap_or(false),
     })
@@ -331,6 +348,36 @@ fn merge_paypal_account(bundle: &mut ProviderCredentialBundle, account: &Provide
     });
 }
 
+fn merge_adyen_account(bundle: &mut ProviderCredentialBundle, account: &ProviderAccountBinding) {
+    let Some(api_key) = account
+        .primary_secret
+        .clone()
+        .or_else(|| resolve_secret_ref(&account.secret_ref))
+    else {
+        return;
+    };
+    let Some(merchant_account) = account
+        .merchant_id
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| metadata_string(&account.metadata, "merchantAccount"))
+    else {
+        return;
+    };
+    bundle.adyen = Some(AdyenRegistryConfig {
+        api_key,
+        merchant_account,
+        hmac_webhook_secret: account.webhook_secret.clone().or_else(|| {
+            account
+                .webhook_secret_ref
+                .as_ref()
+                .and_then(|value| resolve_secret_ref(value))
+        }),
+        return_url: metadata_string(&account.metadata, "returnUrl"),
+        sandbox: account.environment.eq_ignore_ascii_case("sandbox"),
+    });
+}
+
 fn metadata_string(metadata: &serde_json::Value, key: &str) -> Option<String> {
     metadata
         .get(key)
@@ -351,6 +398,7 @@ mod tests {
             alipay: None,
             wechat_pay: None,
             paypal: None,
+            adyen: None,
             webhook_base_url: None,
         };
         let account = ProviderAccountBinding {
@@ -385,6 +433,7 @@ mod tests {
             alipay: None,
             wechat_pay: None,
             paypal: None,
+            adyen: None,
             webhook_base_url: None,
         }
     }

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::adapter::PaymentProviderAdapter;
+use crate::adyen::{AdyenPaymentProviderAdapter, AdyenPaymentProviderConfig};
 use crate::alipay::{AlipayPaymentProviderAdapter, AlipayPaymentProviderConfig, RsaAlipaySigner};
 use crate::credentials::{ProviderAccountBinding, ProviderCredentialBundle};
 use crate::error::ProviderError;
@@ -34,6 +35,7 @@ impl PaymentProviderRegistry {
         registry.register_alipay(bundle.alipay, webhook_base.as_deref());
         registry.register_wechat_pay(bundle.wechat_pay, webhook_base.as_deref());
         registry.register_paypal(bundle.paypal, webhook_base.as_deref());
+        registry.register_adyen(bundle.adyen, webhook_base.as_deref());
         // The sandbox webhook adapter accepts UNSIGNED bodies, so it must
         // never be reachable from the public webhook route outside local
         // development: an attacker who knows an `out_trade_no` could settle
@@ -205,6 +207,35 @@ impl PaymentProviderRegistry {
             Err(error) => log_provider_construction_failure("paypal", &error),
         }
     }
+
+    fn register_adyen(
+        &mut self,
+        config: Option<AdyenRegistryConfig>,
+        webhook_base: Option<&str>,
+    ) {
+        let Some(config) = config else {
+            return;
+        };
+        // Adyen webhooks are configured per merchant account in the Customer
+        // Area (with the HMAC key); the default notify URL is registered only
+        // so checkout surfaces stay uniform with the other providers.
+        let notify_url = webhook_base.map(|base| build_order_payment_webhook_url(base, "adyen"));
+        if let Some(notify_url) = notify_url {
+            self.notify_urls.insert("adyen".to_owned(), notify_url);
+        }
+        match AdyenPaymentProviderAdapter::with_default_http_client(AdyenPaymentProviderConfig {
+            api_key: config.api_key,
+            merchant_account: config.merchant_account,
+            hmac_webhook_secret: config.hmac_webhook_secret,
+            return_url: config.return_url,
+            sandbox: config.sandbox,
+        }) {
+            Ok(adapter) => {
+                self.adapters.insert("adyen".to_owned(), Arc::new(adapter));
+            }
+            Err(error) => log_provider_construction_failure("adyen", &error),
+        }
+    }
 }
 
 /// Reports a provider whose adapter could not be built from its account
@@ -291,6 +322,16 @@ pub struct PayPalRegistryConfig {
     pub sandbox: bool,
 }
 
+#[derive(Clone)]
+pub struct AdyenRegistryConfig {
+    pub api_key: String,
+    pub merchant_account: String,
+    /// Webhook HMAC key (hex) from the Adyen Customer Area.
+    pub hmac_webhook_secret: Option<String>,
+    pub return_url: Option<String>,
+    pub sandbox: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +372,7 @@ mod tests {
             alipay: None,
             wechat_pay: None,
             paypal: None,
+            adyen: None,
             webhook_base_url: None,
         };
         std::env::set_var("SDKWORK_ENVIRONMENT", "prod");
@@ -359,6 +401,7 @@ mod tests {
             alipay: None,
             wechat_pay: None,
             paypal: None,
+            adyen: None,
             webhook_base_url: None,
         };
         std::env::set_var("SDKWORK_PAYMENT_SANDBOX_WEBHOOK_ENABLED", "1");
