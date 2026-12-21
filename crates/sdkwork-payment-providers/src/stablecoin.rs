@@ -122,12 +122,32 @@ static STABLECOIN_ASSETS: [StablecoinAsset; 8] = [
     },
 ];
 
+/// Address / derivation family a stablecoin chain belongs to. EVM chains share
+/// the `0x` address and checksum rules; TRON uses Base58Check addresses; Solana
+/// uses ed25519 base58 public keys (plus associated token accounts).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StablecoinChainFamily {
+    Evm,
+    Tron,
+    Solana,
+}
+
 impl StablecoinAsset {
     /// Checkout payment-method key (`commerce_payment_method.method_key`), e.g.
     /// `stablecoin_usdt_trc20`.
     #[must_use]
     pub fn payment_method_key(&self) -> String {
         format!("stablecoin_{}", self.asset_id)
+    }
+
+    /// Address / derivation family of the asset's chain.
+    #[must_use]
+    pub fn chain_family(&self) -> StablecoinChainFamily {
+        match self.chain {
+            "tron" => StablecoinChainFamily::Tron,
+            "solana" => StablecoinChainFamily::Solana,
+            _ => StablecoinChainFamily::Evm,
+        }
     }
 }
 
@@ -400,6 +420,32 @@ mod tests {
         assert!(parse_stablecoin_asset_amount("usdt_trc20", "1.0000001").is_err());
         // Unknown asset must not guess decimals.
         assert!(parse_stablecoin_asset_amount("doge_erc20", "1").is_err());
+    }
+
+    #[test]
+    fn chain_families_follow_the_chain() {
+        assert_eq!(
+            stablecoin_asset("usdt_trc20").unwrap().chain_family(),
+            StablecoinChainFamily::Tron
+        );
+        assert_eq!(
+            stablecoin_asset("usdc_solana").unwrap().chain_family(),
+            StablecoinChainFamily::Solana
+        );
+        for asset_id in [
+            "usdt_erc20",
+            "usdt_bep20",
+            "usdc_erc20",
+            "usdc_polygon",
+            "usdc_base",
+            "usdc_arbitrum",
+        ] {
+            assert_eq!(
+                stablecoin_asset(asset_id).unwrap().chain_family(),
+                StablecoinChainFamily::Evm,
+                "{asset_id}"
+            );
+        }
     }
 
     #[test]
