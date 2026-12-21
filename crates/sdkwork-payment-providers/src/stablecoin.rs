@@ -462,6 +462,25 @@ pub fn stablecoin_depth_progress(
         .map(|depth| stablecoin_confirmation_state(depth, required))
 }
 
+/// Whether an observation's recorded block hash still matches the canonical
+/// block at the same height. A mismatch (or a missing hash on either side)
+/// means the block was reorganised out or cannot be proven canonical, so the
+/// watcher must not advance the observation's confirmations.
+#[must_use]
+pub fn stablecoin_block_is_canonical(
+    recorded_block_hash: Option<&str>,
+    canonical_block_hash: Option<&str>,
+) -> bool {
+    match (recorded_block_hash, canonical_block_hash) {
+        (Some(recorded), Some(canonical)) => {
+            let recorded = recorded.trim();
+            let canonical = canonical.trim();
+            !recorded.is_empty() && recorded.eq_ignore_ascii_case(canonical)
+        }
+        _ => false,
+    }
+}
+
 /// Whether a matched stablecoin deposit can settle the intent automatically:
 /// the amount must be exact or overpaid (underpaid goes to tolerance/review)
 /// and the confirmation state must be `Confirmed`.
@@ -863,6 +882,17 @@ mod tests {
             Some(StablecoinConfirmationState::Confirming)
         );
         assert_eq!(stablecoin_depth_progress(100, 99, 19), None);
+        assert!(stablecoin_block_is_canonical(
+            Some("0xAbC123"),
+            Some("0xabc123")
+        ));
+        assert!(!stablecoin_block_is_canonical(
+            Some("0xabc123"),
+            Some("0xdef456")
+        ));
+        assert!(!stablecoin_block_is_canonical(Some("0xabc123"), None));
+        assert!(!stablecoin_block_is_canonical(None, Some("0xabc123")));
+        assert!(!stablecoin_block_is_canonical(Some("  "), Some("  ")));
     }
 
     #[test]

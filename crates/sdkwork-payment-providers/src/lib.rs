@@ -72,8 +72,8 @@ pub use sandbox_webhook::SandboxWebhookPaymentProviderAdapter;
 pub use stablecoin::{
     classify_stablecoin_deposit, compare_stablecoin_base_units, format_stablecoin_base_units,
     stablecoin_deposit_settleable,
-    stablecoin_confirmation_depth, stablecoin_confirmation_state, stablecoin_depth_progress,
-    StablecoinConfirmationState,
+    stablecoin_block_is_canonical, stablecoin_confirmation_depth,
+    stablecoin_confirmation_state, stablecoin_depth_progress, StablecoinConfirmationState,
     stablecoin_observation_matches_intent, stablecoin_observation_status,
     parse_stablecoin_asset_amount, parse_stablecoin_base_units, stablecoin_asset,
     stablecoin_asset_catalog, stablecoin_asset_for_chain_symbol, stablecoin_asset_for_contract,
