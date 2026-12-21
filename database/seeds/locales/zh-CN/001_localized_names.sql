@@ -341,3 +341,35 @@ SET account_name_i18n = jsonb_set(account_name_i18n, '{zh-CN}', '"微信支付�
 WHERE tenant_id = '100001'
   AND id = 'bootstrap-payment-provider-wechat-pay-sandbox'
   AND deleted_at IS NULL;
+
+UPDATE commerce_payment_provider
+SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"Adyen"'::jsonb, true)
+WHERE tenant_id = '100001'
+  AND organization_id = '0'
+  AND provider_code = 'adyen'
+  AND deleted_at IS NULL;
+
+UPDATE commerce_payment_method
+SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"Adyen Card"'::jsonb, true)
+WHERE tenant_id = '100001' AND organization_id = '0' AND method_key = 'adyen_card' AND deleted_at IS NULL;
+
+UPDATE commerce_payment_method
+SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"Adyen Apple Pay"'::jsonb, true)
+WHERE tenant_id = '100001' AND organization_id = '0' AND method_key = 'adyen_apple_pay' AND deleted_at IS NULL;
+
+UPDATE commerce_payment_method
+SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"Adyen Google Pay"'::jsonb, true)
+WHERE tenant_id = '100001' AND organization_id = '0' AND method_key = 'adyen_google_pay' AND deleted_at IS NULL;
+
+UPDATE commerce_payment_method
+SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"Adyen iDEAL"'::jsonb, true)
+WHERE tenant_id = '100001' AND organization_id = '0' AND method_key = 'adyen_ideal' AND deleted_at IS NULL;
+
+UPDATE commerce_payment_method SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"USDT (TRC-20)"'::jsonb, true) WHERE tenant_id = '100001' AND organization_id = '0' AND method_key = 'stablecoin_usdt_trc20' AND deleted_at IS NULL;
+UPDATE commerce_payment_method SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"USDT (ERC-20)"'::jsonb, true) WHERE tenant_id = '100001' AND organization_id = '0' AND method_key = 'stablecoin_usdt_erc20' AND deleted_at IS NULL;
+UPDATE commerce_payment_method SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"USDT (BEP-20)"'::jsonb, true) WHERE tenant_id = '100001' AND organization_id = '0' AND method_key = 'stablecoin_usdt_bep20' AND deleted_at IS NULL;
+UPDATE commerce_payment_method SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"USDC (ERC-20)"'::jsonb, true) WHERE tenant_id = '100001' AND organization_id = '0' AND method_key = 'stablecoin_usdc_erc20' AND deleted_at IS NULL;
+UPDATE commerce_payment_method SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"USDC (Polygon)"'::jsonb, true) WHERE tenant_id = '100001' AND organization_id = '0' AND method_key = 'stablecoin_usdc_polygon' AND deleted_at IS NULL;
+UPDATE commerce_payment_method SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"USDC (Base)"'::jsonb, true) WHERE tenant_id = '100001' AND organization_id = '0' AND method_key = 'stablecoin_usdc_base' AND deleted_at IS NULL;
+UPDATE commerce_payment_method SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"USDC (Arbitrum)"'::jsonb, true) WHERE tenant_id = '100001' AND organization_id = '0' AND method_key = 'stablecoin_usdc_arbitrum' AND deleted_at IS NULL;
+UPDATE commerce_payment_method SET display_name_i18n = jsonb_set(display_name_i18n, '{zh-CN}', '"USDC (Solana)"'::jsonb, true) WHERE tenant_id = '100001' AND organization_id = '0' AND method_key = 'stablecoin_usdc_solana' AND deleted_at IS NULL;

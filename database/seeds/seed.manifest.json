@@ -100,7 +100,7 @@
     "zh-CN": {
       "version": "1.1.1",
       "required": true,
-      "checksum": "sha256:da43b37a7900817624096c8ab0a2fb2b2eb626b1d74a3e38df6015c265a84c70",
+      "checksum": "sha256:2a0836c7cc6c7caaba0c0d79c28141821755d8922ba8facc1b7948863906a2f2",
       "files": [
         "locales/zh-CN/001_localized_names.sql"
       ]
@@ -108,7 +108,7 @@
     "en-US": {
       "version": "1.1.1",
       "required": true,
-      "checksum": "sha256:082062ea6be05fa7a1cbefc6617cecb85fd6a85dfd4b0c3485b51bf8b424e6c0",
+      "checksum": "sha256:fff60909a5bbe375eac3726dca831105f000c75b97047d717d982e7ecddfda94",
       "files": [
         "locales/en-US/001_localized_names.sql"
       ]
