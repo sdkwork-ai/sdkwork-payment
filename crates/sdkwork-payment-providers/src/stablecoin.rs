@@ -481,6 +481,33 @@ pub fn stablecoin_block_is_canonical(
     }
 }
 
+/// Rank of the forward confirmation statuses (seen < confirming < confirmed).
+/// `reverted` / `ignored` and unknown values return `None`: they are terminal
+/// and never advance again.
+#[must_use]
+pub fn stablecoin_observation_status_rank(status: &str) -> Option<u8> {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "seen" => Some(0),
+        "confirming" => Some(1),
+        "confirmed" => Some(2),
+        _ => None,
+    }
+}
+
+/// True when an observation currently in `current_status` should advance to
+/// `target_status`: the target is a strictly higher forward status. Replays,
+/// downgrades, reverted/ignored observations and unknown statuses return false.
+#[must_use]
+pub fn stablecoin_observation_should_advance(current_status: &str, target_status: &str) -> bool {
+    match (
+        stablecoin_observation_status_rank(current_status),
+        stablecoin_observation_status_rank(target_status),
+    ) {
+        (Some(current), Some(target)) => target > current,
+        _ => false,
+    }
+}
+
 /// Whether a matched stablecoin deposit can settle the intent automatically:
 /// the amount must be exact or overpaid (underpaid goes to tolerance/review)
 /// and the confirmation state must be `Confirmed`.
@@ -893,6 +920,14 @@ mod tests {
         assert!(!stablecoin_block_is_canonical(Some("0xabc123"), None));
         assert!(!stablecoin_block_is_canonical(None, Some("0xabc123")));
         assert!(!stablecoin_block_is_canonical(Some("  "), Some("  ")));
+        assert!(stablecoin_observation_should_advance("seen", "confirming"));
+        assert!(stablecoin_observation_should_advance("seen", "confirmed"));
+        assert!(stablecoin_observation_should_advance("confirming", "confirmed"));
+        assert!(!stablecoin_observation_should_advance("seen", "seen"));
+        assert!(!stablecoin_observation_should_advance("confirmed", "confirming"));
+        assert!(!stablecoin_observation_should_advance("reverted", "confirmed"));
+        assert!(!stablecoin_observation_should_advance("ignored", "seen"));
+        assert!(!stablecoin_observation_should_advance("seen", "reverted"));
     }
 
     #[test]
