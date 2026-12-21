@@ -351,11 +351,24 @@ async fn enrich_owner_order_payment_postgres_locked(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or("any");
+        // The policy scene is the checkout subject (`checkout` / `membership` /
+        // `points_recharge`), not the client/channel `payment_scene` (which
+        // carries values such as a product name, `mobile_cashier_h5` or an App
+        // `productType`). Reading it from the order keeps the two vocabularies
+        // apart so the seeded scene matrices actually match.
+        let checkout_scene = load_checkout_scene_postgres(
+            pool,
+            context.tenant_id,
+            context.organization_id,
+            &owner_user_id,
+            context.order_id,
+        )
+        .await?;
         match crate::checkout_scene_policy::resolve_checkout_scene_product_postgres(
             pool,
             context.tenant_id,
             context.organization_id,
-            context.payment_scene.unwrap_or("checkout"),
+            checkout_scene,
             architecture,
             os_family,
             provider_code.strip_suffix("_pay").unwrap_or(&provider_code),
@@ -933,6 +946,59 @@ fn ensure_attempt_expiry_persisted(rows_affected: u64) -> Result<(), CommerceSer
     }
 }
 
+/// Effective checkout policy scene for the order's subject.
+///
+/// The policy seeds define `checkout`, `membership` and `points_recharge`; all
+/// recharge-like account-value subjects share the `points_recharge` matrix.
+fn checkout_scene_for_subject(subject: Option<&str>) -> &'static str {
+    match subject
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("membership") => "membership",
+        Some("points_recharge")
+        | Some("token_bank_recharge")
+        | Some("token_bank_plan_purchase")
+        | Some("token_bank_plan_renewal")
+        | Some("account_recharge_package")
+        | Some("coupon_recharge") => "points_recharge",
+        _ => "checkout",
+    }
+}
+
+async fn load_checkout_scene_postgres(
+    pool: &PgPool,
+    tenant_id: &str,
+    organization_id: Option<&str>,
+    owner_user_id: &str,
+    order_id: &str,
+) -> Result<&'static str, CommerceServiceError> {
+    let subject: Option<String> = sqlx::query_scalar(
+        r#"
+        SELECT o.subject
+        FROM commerce_order o
+        WHERE o.tenant_id = CAST($1 AS TEXT)
+          AND ((o.organization_id = CAST($2 AS TEXT)) OR (o.organization_id = '0' AND $3 IS NULL))
+          AND o.owner_user_id = CAST($4 AS TEXT)
+          AND o.id = CAST($5 AS TEXT)
+        LIMIT 1
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(organization_id)
+    .bind(organization_id)
+    .bind(owner_user_id)
+    .bind(order_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| {
+        crate::shared::store_error("failed to resolve checkout scene for order", error)
+    })?;
+    Ok(checkout_scene_for_subject(subject.as_deref()))
+}
+
 #[cfg(test)]
 mod cashier_link_tests {
     use super::*;
@@ -1134,5 +1200,21 @@ mod cashier_link_tests {
                 .and_then(serde_json::Value::as_str),
             Some("https://merchant.example/back")
         );
+    }
+}
+
+#[cfg(test)]
+mod checkout_scene_subject_tests {
+    use super::checkout_scene_for_subject;
+
+    #[test]
+    fn checkout_scene_is_derived_from_the_order_subject() {
+        assert_eq!(checkout_scene_for_subject(Some("membership")), "membership");
+        assert_eq!(checkout_scene_for_subject(Some(" Membership ")), "membership");
+        assert_eq!(checkout_scene_for_subject(Some("points_recharge")), "points_recharge");
+        assert_eq!(checkout_scene_for_subject(Some("token_bank_recharge")), "points_recharge");
+        assert_eq!(checkout_scene_for_subject(Some("coupon_recharge")), "points_recharge");
+        assert_eq!(checkout_scene_for_subject(Some("digital")), "checkout");
+        assert_eq!(checkout_scene_for_subject(None), "checkout");
     }
 }
