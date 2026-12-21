@@ -10,4 +10,6 @@ export interface CreatePaymentCommand {
   paymentProvider?: string;
   paymentScene?: string;
   productType?: string;
+  /** Client-side PSP payment method payload (for example the Adyen Web Drop-in/Components paymentMethod object for cards, Apple Pay or Google Pay), forwarded to the provider adapter as payment metadata. */
+  clientPaymentMethodPayload?: Record<string, unknown>;
 }

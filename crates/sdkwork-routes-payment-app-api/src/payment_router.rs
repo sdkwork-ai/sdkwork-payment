@@ -184,6 +184,14 @@ struct CreatePaymentRequest {
     app_architecture: Option<String>,
     #[serde(rename = "osFamily", alias = "os_family")]
     os_family: Option<String>,
+    /// Client-side PSP payment method payload (for example the Adyen Web
+    /// Drop-in/Components `paymentMethod` object for cards, Apple Pay or
+    /// Google Pay). Forwarded to the provider adapter as payment metadata.
+    #[serde(
+        rename = "clientPaymentMethodPayload",
+        alias = "client_payment_method_payload"
+    )]
+    client_payment_method_payload: Option<serde_json::Value>,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -976,6 +984,12 @@ async fn create_payment(
         .filter(|value| !value.is_empty())
     {
         payment_metadata["openid"] = serde_json::json!(openid);
+    }
+    if let Some(payload) = body.client_payment_method_payload.as_ref() {
+        if !payload.is_object() {
+            return validation(ctx, "clientPaymentMethodPayload must be a JSON object");
+        }
+        payment_metadata["payment_method_payload"] = payload.clone();
     }
     let _ = (
         body.amount.as_deref(),
