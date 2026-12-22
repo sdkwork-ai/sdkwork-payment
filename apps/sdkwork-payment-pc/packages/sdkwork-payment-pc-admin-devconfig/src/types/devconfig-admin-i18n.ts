@@ -202,6 +202,7 @@ export interface DevConfigAdminMessages {
     currency: string;
     needsMethod: string;
     needsPayerFields: string;
+    invalidPayerPayload: string;
     createSubmit: string;
     creating: string;
     createFailed: string;

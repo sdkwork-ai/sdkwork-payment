@@ -335,6 +335,7 @@ export interface PaymentTestPaymentDraft {
     readonly clientIp?: string;
     readonly buyerId?: string;
     readonly buyerOpenId?: string;
+    readonly paymentMethodPayload?: Readonly<Record<string, unknown>>;
   };
 }
 

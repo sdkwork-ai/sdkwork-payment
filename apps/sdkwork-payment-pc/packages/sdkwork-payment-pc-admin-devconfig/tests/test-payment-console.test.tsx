@@ -71,6 +71,36 @@ const products: PaymentTestProductsView = {
   checkedAt: "2026-07-17T00:00:00.000Z",
 };
 
+const adyenProducts: PaymentTestProductsView = {
+  products: [
+    {
+      providerCode: "adyen",
+      providerLabel: "Adyen",
+      methodKey: "adyen_card",
+      methodStatus: "active",
+      launchKind: "card",
+      settleSupported: false,
+      refundSupported: true,
+      testEnabled: true,
+      requiredPayerFields: [
+        {
+          methodKey: "adyen_card",
+          field: "payment_method_payload",
+          label: "Adyen card paymentMethod JSON payload",
+        },
+      ],
+      activeProviderAccounts: 1,
+      activeChannelCount: 1,
+      readiness: ["ready"],
+      ready: true,
+    },
+  ],
+  unconfiguredProviders: [],
+  readyCount: 1,
+  totalCount: 1,
+  checkedAt: "2026-07-17T00:00:00.000Z",
+};
+
 const accounts = [
   {
     id: "account-1",
@@ -90,7 +120,10 @@ const accounts = [
   },
 ] as unknown as readonly PaymentProviderAccountView[];
 
-function renderConsole(results: PaymentTestConsoleResults = {}) {
+function renderConsole(
+  results: PaymentTestConsoleResults = {},
+  productsView: PaymentTestProductsView = products,
+) {
   const handlers = {
     onReloadProducts: vi.fn(),
     onCreateTestPayment: vi.fn().mockResolvedValue(undefined),
@@ -103,7 +136,7 @@ function renderConsole(results: PaymentTestConsoleResults = {}) {
   render(
     <PaymentAdminI18nBoundary>
       <TestPaymentConsole
-        products={products}
+        products={productsView}
         accounts={accounts}
         results={results}
         {...handlers}
@@ -162,6 +195,43 @@ describe("one-cent test console", () => {
         amount: "1",
         currencyCode: "CNY",
         payerIdentity: { openid: "o-payer-1" },
+      });
+    });
+  });
+
+  it("posts the Adyen client paymentMethod payload as a JSON object", async () => {
+    const handlers = renderConsole({}, adyenProducts);
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Payment product" }));
+    const options = await screen.findAllByText("Adyen · adyen_card");
+    fireEvent.click(options[options.length - 1]);
+
+    const payload = screen.getByRole("textbox", {
+      name: /Adyen card paymentMethod JSON payload/,
+    });
+    fireEvent.change(payload, { target: { value: "{not-json" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create test payment" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /must be a JSON object/,
+    );
+    expect(handlers.onCreateTestPayment).not.toHaveBeenCalled();
+
+    fireEvent.change(payload, {
+      target: { value: '{"type":"scheme","encryptedCardNumber":"test-encrypted-card"}' },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create test payment" }));
+
+    await waitFor(() => {
+      expect(handlers.onCreateTestPayment).toHaveBeenCalledWith({
+        methodKey: "adyen_card",
+        amount: "1",
+        currencyCode: "CNY",
+        payerIdentity: {
+          paymentMethodPayload: {
+            type: "scheme",
+            encryptedCardNumber: "test-encrypted-card",
+          },
+        },
       });
     });
   });

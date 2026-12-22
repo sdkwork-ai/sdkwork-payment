@@ -190,6 +190,7 @@ export const devConfigAdminMessages: DevConfigAdminMessages = {
     currency: "币种",
     needsMethod: "请先选择支付产品。",
     needsPayerFields: "该产品面向指定付款人，需要填写",
+    invalidPayerPayload: "支付方式载荷必须是 JSON 对象。",
     createSubmit: "创建测试支付",
     creating: "创建中…",
     createFailed: "一分钱测试支付创建失败。",

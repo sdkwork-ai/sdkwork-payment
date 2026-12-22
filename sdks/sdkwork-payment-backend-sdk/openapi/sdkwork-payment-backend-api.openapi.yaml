@@ -9322,7 +9322,7 @@
           },
           "field": {
             "type": "string",
-            "description": "Payer identity field name (openid, client_ip, buyer_id) as posted in payerIdentity"
+            "description": "Payer identity field name (openid, client_ip, buyer_id, payment_method_payload) as posted in payerIdentity"
           },
           "label": {
             "type": "string",
@@ -9354,6 +9354,10 @@
             "type": "string",
             "maxLength": 128,
             "description": "Alipay buyer open_id alternative to buyerId (alipay_jsapi)"
+          },
+          "paymentMethodPayload": {
+            "type": "object",
+            "description": "Adyen client-side paymentMethod object for adyen_card, adyen_apple_pay and adyen_google_pay; redirect-only products such as adyen_ideal do not require it"
           }
         }
       },

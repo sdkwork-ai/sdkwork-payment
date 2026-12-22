@@ -29,6 +29,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Textarea,
 } from "@sdkwork/ui-pc-react";
 import {
   ADMIN_PROVIDER_LABEL,
@@ -86,8 +87,28 @@ function payerFieldInputId(field: string): string {
   return `test-payment-payer-${field.replace(/_/g, "-")}`;
 }
 
-function isPayerFieldName(field: string): field is "openid" | "clientIp" | "buyerId" {
-  return field === "openid" || field === "client_ip" || field === "buyer_id";
+type PayerIdentityWireField =
+  | "openid"
+  | "clientIp"
+  | "buyerId"
+  | "buyerOpenId"
+  | "paymentMethodPayload";
+
+function payerIdentityWireField(field: string): PayerIdentityWireField | undefined {
+  switch (field) {
+    case "openid":
+      return "openid";
+    case "client_ip":
+      return "clientIp";
+    case "buyer_id":
+      return "buyerId";
+    case "buyer_open_id":
+      return "buyerOpenId";
+    case "payment_method_payload":
+      return "paymentMethodPayload";
+    default:
+      return undefined;
+  }
 }
 
 export function TestPaymentConsole(props: TestPaymentConsoleProps) {
@@ -150,11 +171,31 @@ export function TestPaymentConsole(props: TestPaymentConsoleProps) {
     }
     const payerIdentity: PaymentTestPaymentDraft["payerIdentity"] = {};
     for (const [field, value] of Object.entries(payer)) {
-      if (!value.trim()) {
+      const trimmed = value.trim();
+      if (!trimmed) {
         continue;
       }
-      if (isPayerFieldName(field)) {
-        Object.assign(payerIdentity, { [field]: value.trim() });
+      const wireField = payerIdentityWireField(field);
+      if (!wireField) {
+        continue;
+      }
+      if (wireField === "paymentMethodPayload") {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          setError(m.testPay.invalidPayerPayload);
+          return;
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          setError(m.testPay.invalidPayerPayload);
+          return;
+        }
+        Object.assign(payerIdentity, {
+          paymentMethodPayload: parsed as Record<string, unknown>,
+        });
+      } else {
+        Object.assign(payerIdentity, { [wireField]: trimmed });
       }
     }
     try {
@@ -255,13 +296,24 @@ export function TestPaymentConsole(props: TestPaymentConsoleProps) {
                   htmlFor={payerFieldInputId(field.field)}
                   required
                 >
-                  <Input
-                    id={payerFieldInputId(field.field)}
-                    value={payer[field.field] ?? ""}
-                    onChange={(event) => updatePayer(field.field, event.target.value)}
-                    placeholder={field.field}
-                    disabled={props.busy}
-                  />
+                  {field.field === "payment_method_payload" ? (
+                    <Textarea
+                      id={payerFieldInputId(field.field)}
+                      value={payer[field.field] ?? ""}
+                      onChange={(event) => updatePayer(field.field, event.target.value)}
+                      placeholder='{"type":"scheme"}'
+                      rows={4}
+                      disabled={props.busy}
+                    />
+                  ) : (
+                    <Input
+                      id={payerFieldInputId(field.field)}
+                      value={payer[field.field] ?? ""}
+                      onChange={(event) => updatePayer(field.field, event.target.value)}
+                      placeholder={field.field}
+                      disabled={props.busy}
+                    />
+                  )}
                 </AdminFieldLabel>
               ))}
             </div>

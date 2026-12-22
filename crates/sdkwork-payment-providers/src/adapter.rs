@@ -126,6 +126,21 @@ const PAYER_REQUIREMENTS: &[PaymentProductRequirement] = &[
         metadata_key: "buyer_id",
         label: "buyer user id (the Alipay user paying)",
     },
+    PaymentProductRequirement {
+        method_key: "adyen_card",
+        metadata_key: "payment_method_payload",
+        label: "Adyen card paymentMethod JSON payload",
+    },
+    PaymentProductRequirement {
+        method_key: "adyen_apple_pay",
+        metadata_key: "payment_method_payload",
+        label: "Adyen Apple Pay paymentMethod JSON payload",
+    },
+    PaymentProductRequirement {
+        method_key: "adyen_google_pay",
+        metadata_key: "payment_method_payload",
+        label: "Adyen Google Pay paymentMethod JSON payload",
+    },
 ];
 
 /// Every payer input `method_key` requires.
@@ -489,6 +504,13 @@ mod capability_tests {
         let buyer_id = product_payer_requirements("alipay_jsapi");
         assert_eq!(buyer_id.len(), 1);
         assert_eq!(buyer_id[0].metadata_key, "buyer_id");
+
+        for method_key in ["adyen_card", "adyen_apple_pay", "adyen_google_pay"] {
+            let payload = product_payer_requirements(method_key);
+            assert_eq!(payload.len(), 1, "{method_key}");
+            assert_eq!(payload[0].metadata_key, "payment_method_payload");
+        }
+        assert!(product_payer_requirements("adyen_ideal").is_empty());
 
         // Products that address "whoever pays" declare no payer input.
         for method_key in [

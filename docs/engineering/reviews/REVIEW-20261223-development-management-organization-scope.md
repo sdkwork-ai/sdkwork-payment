@@ -49,12 +49,14 @@ read and write binds the verified tenant and resolved organization scope.
 - Payment SDK generation + `--check`, generated TypeScript publish check/build — passed.
 - API operation patterns, tenant isolation SQL, pagination, response envelope,
   Rust naming/manifest, and app-SDK consumer import gates — passed.
+- `cargo test -p sdkwork-routes-payment-backend-api --lib` — 51 passed after the
+  Adyen test-surface closure.
+- Payment devconfig UI tests — 14 passed, including the Adyen client
+  `paymentMethodPayload` JSON submission; package `tsc --noEmit` — passed.
 
 ## Residual
 
-A pre-existing full lib test failure remains in
-`backend_payment_integration_router::tests::test_payment_methods_match_the_provider_adapter_declarations`
-(`adyen_apple_pay` adapter not reachable by the admin test surface). The
-channel/cross-reference paths and the declared organization-global fallback
-reads used by refunds/reconciliation are outside this provider-account admin
-scope and were not changed.
+No known residual in this provider-account admin scope. The one-cent test surface
+now declares all Adyen products; `adyen_card`, `adyen_apple_pay`, and
+`adyen_google_pay` accept the client `paymentMethod` JSON object through
+`payerIdentity.paymentMethodPayload`, while `adyen_ideal` remains server-built.

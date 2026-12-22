@@ -212,6 +212,9 @@ struct PayerIdentityBody {
     client_ip: Option<String>,
     buyer_id: Option<String>,
     buyer_open_id: Option<String>,
+    /// Adyen's client-side `paymentMethod` object for card / Apple Pay /
+    /// Google Pay products. Redirect-only products such as iDEAL do not need it.
+    payment_method_payload: Option<Value>,
 }
 
 impl PayerIdentityBody {
@@ -227,10 +230,22 @@ impl PayerIdentityBody {
                 object.insert(key.to_owned(), Value::String(value));
             }
         }
+        if let Some(payload) = self
+            .payment_method_payload
+            .filter(|value| value.as_object().is_some_and(|map| !map.is_empty()))
+        {
+            object.insert("payment_method_payload".to_owned(), payload);
+        }
         Value::Object(object)
     }
 
     fn has(&self, metadata_key: &str) -> bool {
+        if metadata_key == "payment_method_payload" {
+            return self
+                .payment_method_payload
+                .as_ref()
+                .is_some_and(|value| value.as_object().is_some_and(|map| !map.is_empty()));
+        }
         let value = match metadata_key {
             "openid" => self.openid.as_deref(),
             "client_ip" => self.client_ip.as_deref(),
@@ -1072,10 +1087,12 @@ struct SandboxTriggerResult {
 ///   present the payer identity or the installed app the launcher expects;
 /// - card / wallet collection: `stripe_card`, `stripe_apple_pay`,
 ///   `stripe_google_pay`, `stripe_alipay`, `stripe_wechat_pay` (client secret
-///   confirmed with Stripe.js);
+///   confirmed with Stripe.js), plus Adyen's `adyen_card`, `adyen_apple_pay`,
+///   `adyen_google_pay` (client `paymentMethod` payload) and redirect-based
+///   `adyen_ideal`;
 /// - the local sandbox (`sandbox_test`) and the legacy `wechat_pay` alias that
 ///   the WeChat adapter maps onto Native.
-const TEST_PAYMENT_METHOD_KEYS: [&str; 18] = [
+const TEST_PAYMENT_METHOD_KEYS: [&str; 22] = [
     "wechat_native",
     "wechat_pay",
     "wechat_jsapi",
@@ -1094,6 +1111,10 @@ const TEST_PAYMENT_METHOD_KEYS: [&str; 18] = [
     "stripe_google_pay",
     "stripe_alipay",
     "stripe_wechat_pay",
+    "adyen_card",
+    "adyen_apple_pay",
+    "adyen_google_pay",
+    "adyen_ideal",
     "paypal",
     // The local sandbox has no real PSP checkout; settlement is simulated
     // through the sandbox webhook trigger (no credentials needed).
@@ -1254,7 +1275,7 @@ async fn create_test_payment(
         return validation(
             ctx,
             format!(
-                "payment method {method_key} does not support one-cent test payments; only these methods can: wechat_native, alipay_qr (scan-to-pay QR), alipay_wap, alipay_pc (web cashier), stripe_* (card), sandbox_test (local simulation)"
+                "payment method {method_key} does not support one-cent test payments; only these methods can: wechat_*, alipay_*, stripe_*, adyen_card, adyen_apple_pay, adyen_google_pay, adyen_ideal, paypal, sandbox_test"
             ),
         );
     }
@@ -4558,6 +4579,10 @@ mod tests {
             "wechat_h5",
             "wechat_app",
             "paypal",
+            "adyen_card",
+            "adyen_apple_pay",
+            "adyen_google_pay",
+            "adyen_ideal",
             "sandbox_test",
         ] {
             assert!(
@@ -4600,6 +4625,7 @@ mod tests {
             client_ip: Some("203.0.113.7".to_owned()),
             buyer_id: None,
             buyer_open_id: None,
+            payment_method_payload: None,
         };
         assert!(identity.has("openid"));
         assert!(identity.has("client_ip"));
@@ -4618,6 +4644,21 @@ mod tests {
         };
         assert!(alipay.has("buyer_id"));
         assert_eq!(alipay.into_value()["buyer_open_id"], json!("alipay-open-1"));
+
+        // Adyen card/wallet products carry the client paymentMethod object in
+        // the same payer identity, while redirect-only iDEAL does not need it.
+        let adyen = PayerIdentityBody {
+            payment_method_payload: Some(json!({
+                "type": "scheme",
+                "encryptedCardNumber": "test-encrypted-card"
+            })),
+            ..PayerIdentityBody::default()
+        };
+        assert!(adyen.has("payment_method_payload"));
+        assert_eq!(
+            adyen.into_value()["payment_method_payload"],
+            json!({"type": "scheme", "encryptedCardNumber": "test-encrypted-card"})
+        );
 
         // Blank input never counts as satisfied.
         let blank = PayerIdentityBody {

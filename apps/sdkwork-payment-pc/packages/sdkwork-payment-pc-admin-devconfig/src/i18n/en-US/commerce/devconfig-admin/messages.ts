@@ -195,6 +195,7 @@ export const devConfigAdminMessages: DevConfigAdminMessages = {
     currency: "Currency",
     needsMethod: "Select a payment product first.",
     needsPayerFields: "This product addresses a specific payer and needs",
+    invalidPayerPayload: "The payment method payload must be a JSON object.",
     createSubmit: "Create test payment",
     creating: "Creating…",
     createFailed: "The one-cent test payment could not be created.",
