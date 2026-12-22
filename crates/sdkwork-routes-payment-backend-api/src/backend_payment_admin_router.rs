@@ -231,6 +231,26 @@ pub struct BackendTenantScope {
     pub organization_id: Option<String>,
 }
 
+impl BackendTenantScope {
+    /// Resolved organization scope bound by provider-account statements.
+    ///
+    /// IAM projects tenant-level logins to the sentinel `"0"` and organization
+    /// logins to their positive claim id before the route runs. A missing value
+    /// is not another scope: fail closed rather than turning it into a nullable
+    /// SQL predicate that could read the tenant-global bucket implicitly.
+    fn resolved_organization_id(&self) -> Result<&str, CommerceServiceError> {
+        self.organization_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                CommerceServiceError::unauthorized(
+                    "payment admin scope requires a resolved organization id",
+                )
+            })
+    }
+}
+
 /// Buyer context used to dry-run checkout product resolution.
 #[derive(Debug, Clone, Default)]
 pub struct CheckoutSceneQuery {
@@ -643,7 +663,7 @@ struct UpsertProviderAccountBody {
 pub struct BackendProviderAccountPayload {
     pub id: Option<String>,
     pub tenant_id: String,
-    pub organization_id: Option<String>,
+    pub organization_id: String,
     pub account_no: String,
     pub provider_code: Option<String>,
     pub merchant_id: Option<String>,
@@ -901,6 +921,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
     ) -> CommerceBackendPaymentAdminFuture<'a, BackendJsonListPage> {
         Box::pin(async move {
             let scope = query.scope;
+            let organization_id = scope.resolved_organization_id()?;
             let provider_code = optional_filter_bind(&query.provider_code);
             let environment = optional_filter_bind(&query.environment);
             let account_mode = optional_filter_bind(&query.account_mode);
@@ -944,12 +965,12 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                        CAST(last_tested_at AS TEXT) AS last_tested_at, last_test_status,
                        CAST(certificate_expires_at AS TEXT) AS certificate_expires_at,
                        CAST(created_at AS TEXT) AS created_at, CAST(updated_at AS TEXT) AS updated_at,
-                       EXISTS (SELECT 1 FROM commerce_payment_provider_credential credential WHERE credential.provider_account_id = commerce_payment_provider_account.id AND credential.tenant_id = commerce_payment_provider_account.tenant_id AND credential.credential_kind = 'primary_secret' AND credential.status = 'active' AND credential.deleted_at IS NULL) AS has_primary_secret,
-                       EXISTS (SELECT 1 FROM commerce_payment_provider_credential credential WHERE credential.provider_account_id = commerce_payment_provider_account.id AND credential.tenant_id = commerce_payment_provider_account.tenant_id AND credential.credential_kind = 'webhook_secret' AND credential.status = 'active' AND credential.deleted_at IS NULL) AS has_webhook_secret,
-                       EXISTS (SELECT 1 FROM commerce_payment_provider_credential credential WHERE credential.provider_account_id = commerce_payment_provider_account.id AND credential.tenant_id = commerce_payment_provider_account.tenant_id AND credential.credential_kind = 'certificate' AND credential.status = 'active' AND credential.deleted_at IS NULL) AS has_certificate
+                       EXISTS (SELECT 1 FROM commerce_payment_provider_credential credential WHERE credential.provider_account_id = commerce_payment_provider_account.id AND credential.tenant_id = commerce_payment_provider_account.tenant_id AND credential.organization_id = commerce_payment_provider_account.organization_id AND credential.credential_kind = 'primary_secret' AND credential.status = 'active' AND credential.deleted_at IS NULL) AS has_primary_secret,
+                       EXISTS (SELECT 1 FROM commerce_payment_provider_credential credential WHERE credential.provider_account_id = commerce_payment_provider_account.id AND credential.tenant_id = commerce_payment_provider_account.tenant_id AND credential.organization_id = commerce_payment_provider_account.organization_id AND credential.credential_kind = 'webhook_secret' AND credential.status = 'active' AND credential.deleted_at IS NULL) AS has_webhook_secret,
+                       EXISTS (SELECT 1 FROM commerce_payment_provider_credential credential WHERE credential.provider_account_id = commerce_payment_provider_account.id AND credential.tenant_id = commerce_payment_provider_account.tenant_id AND credential.organization_id = commerce_payment_provider_account.organization_id AND credential.credential_kind = 'certificate' AND credential.status = 'active' AND credential.deleted_at IS NULL) AS has_certificate
                 FROM commerce_payment_provider_account
                 WHERE tenant_id = CAST($1 AS TEXT)
-                  AND (organization_id = CAST($2 AS TEXT) OR (organization_id = '0' AND $2::text IS NULL))
+                  AND organization_id = CAST($2 AS TEXT)
                   AND deleted_at IS NULL{where_extra}
                 ) account
                 {} LIMIT ${next_index} OFFSET ${offset_index}
@@ -964,7 +985,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             );
             let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(&scope.tenant_id)
-                .bind(scope.organization_id.as_deref());
+                .bind(organization_id);
             for bind in [provider_code, environment, account_mode, status, q] {
                 if bind.is_some() {
                     statement = statement.bind(bind);
@@ -1019,9 +1040,6 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
         payload: BackendProviderAccountPayload,
     ) -> CommerceBackendPaymentAdminFuture<'a, serde_json::Value> {
         Box::pin(async move {
-            let id = payload.id.clone().unwrap_or_else(|| {
-                stable_storage_id(&["provider-account", &payload.tenant_id, &payload.account_no])
-            });
             let now = current_timestamp_string();
             let capabilities = payload.capabilities.as_ref().map(Value::to_string);
             let metadata = payload.metadata.as_ref().map(Value::to_string);
@@ -1029,12 +1047,20 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             // Platform rows persist the sentinel organization scope (`"0"`) so
             // tenant (personal) sessions never write NULL into the NOT NULL
             // `organization_id` column.
-            let organization_id = payload
-                .organization_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("0");
+            let organization_id = payload.organization_id.trim();
+            if organization_id.is_empty() {
+                return Err(CommerceServiceError::unauthorized(
+                    "payment provider account requires a resolved organization id",
+                ));
+            }
+            let id = payload.id.clone().unwrap_or_else(|| {
+                stable_storage_id(&[
+                    "provider-account",
+                    &payload.tenant_id,
+                    organization_id,
+                    &payload.account_no,
+                ])
+            });
             // The account and the credentials that make it usable are one unit: a
             // credential failure must not leave an account that looks configured
             // but has nothing to sign with.
@@ -1065,7 +1091,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                         updated_at = CAST($15 AS TIMESTAMPTZ)
                     WHERE id = CAST($16 AS TEXT)
                       AND tenant_id = CAST($17 AS TEXT)
-                      AND ((organization_id = CAST($18 AS TEXT)) OR (organization_id = '0' AND $18 IS NULL))
+                      AND organization_id = CAST($18 AS TEXT)
                       AND deleted_at IS NULL
                     RETURNING id, account_no, provider_code, merchant_id, account_name,
                               account_name_i18n, account_mode,
@@ -1092,7 +1118,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 .bind(&id)
                 .bind(&payload.tenant_id)
                 .bind(organization_id)
-                .fetch_one(&self.pool)
+                .fetch_optional(&mut *transaction)
                 .await
             } else {
                 sqlx::query(
@@ -1146,10 +1172,15 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 .bind(metadata.as_deref())
                 .bind(payload.status.as_deref())
                 .bind(&now)
-                .fetch_one(&mut *transaction)
+                .fetch_optional(&mut *transaction)
                 .await
             }
             .map_err(|error| CommerceServiceError::storage(format!("failed to upsert provider account: {error}")))?;
+            let Some(row) = row else {
+                return Err(CommerceServiceError::not_found(
+                    "payment provider account was not found",
+                ));
+            };
             if let Some(error) = credential_cipher_required_error(
                 sdkwork_payment_providers::payment_credential_cipher_is_installed(),
                 &credential_write.credential_kinds(),
@@ -1159,7 +1190,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             sdkwork_payment_repository_sqlx::rotate_provider_credentials_in_transaction(
                 &mut transaction,
                 &payload.tenant_id,
-                Some(organization_id),
+                organization_id,
                 &id,
                 credential_write.clone(),
             )
@@ -1231,10 +1262,29 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
         actor: BackendAdminActor,
     ) -> CommerceBackendPaymentAdminFuture<'a, serde_json::Value> {
         Box::pin(async move {
+            let organization_id = scope.resolved_organization_id()?;
+            let account_exists = sqlx::query_scalar::<_, i64>(
+                "SELECT 1::bigint FROM commerce_payment_provider_account WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT) AND deleted_at IS NULL LIMIT 1",
+            )
+            .bind(&provider_account_id)
+            .bind(&scope.tenant_id)
+            .bind(organization_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| {
+                CommerceServiceError::storage(format!(
+                    "failed to check provider account credentials scope: {error}"
+                ))
+            })?;
+            if account_exists.is_none() {
+                return Err(CommerceServiceError::not_found(
+                    "payment provider account was not found",
+                ));
+            }
             let credentials = sdkwork_payment_repository_sqlx::load_provider_credentials_postgres(
                 &self.pool,
                 &scope.tenant_id,
-                scope.organization_id.as_deref(),
+                organization_id,
                 &provider_account_id,
             )
             .await?;
@@ -1244,7 +1294,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 &self.pool,
                 &sdkwork_payment_repository_sqlx::AdminAuditEvent {
                     tenant_id: &scope.tenant_id,
-                    organization_id: scope.organization_id.as_deref(),
+                    organization_id: Some(organization_id),
                     actor_user_id: &actor.user_id,
                     action: "payment_provider_credential.reveal",
                     resource_type: "provider_account",
@@ -1269,19 +1319,20 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
         actor: BackendAdminActor,
     ) -> CommerceBackendPaymentAdminFuture<'a, ()> {
         Box::pin(async move {
+            let organization_id = scope.resolved_organization_id()?;
             let channel_reference = sqlx::query(
                 r#"
                 SELECT 1
                 FROM commerce_payment_channel
                 WHERE tenant_id = CAST($1 AS TEXT)
-                  AND (organization_id = CAST($2 AS TEXT) OR (organization_id = '0' AND $2::text IS NULL))
+                  AND organization_id = CAST($2 AS TEXT)
                   AND provider_account_id = CAST($3 AS TEXT)
                   AND deleted_at IS NULL
                 LIMIT 1
                 "#,
             )
             .bind(&scope.tenant_id)
-            .bind(scope.organization_id.as_deref())
+            .bind(organization_id)
             .bind(&provider_account_id)
             .fetch_optional(&self.pool)
             .await
@@ -1307,7 +1358,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 "#,
             )
             .bind(&scope.tenant_id)
-            .bind(scope.organization_id.as_deref())
+            .bind(organization_id)
             .bind(&provider_account_id)
             .fetch_optional(&self.pool)
             .await
@@ -1334,14 +1385,14 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 SET deleted_at = $1::timestamptz
                 WHERE id = CAST($2 AS TEXT)
                   AND tenant_id = CAST($3 AS TEXT)
-                  AND (organization_id = CAST($4 AS TEXT) OR (organization_id = '0' AND $4::text IS NULL))
+                  AND organization_id = CAST($4 AS TEXT)
                   AND deleted_at IS NULL
                 "#,
             )
             .bind(current_timestamp_string())
             .bind(&provider_account_id)
             .bind(&scope.tenant_id)
-            .bind(scope.organization_id.as_deref())
+            .bind(organization_id)
             .execute(&mut *transaction)
             .await
             .map_err(|error| {
@@ -1357,7 +1408,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 &mut transaction,
                 &sdkwork_payment_repository_sqlx::AdminAuditEvent {
                     tenant_id: &scope.tenant_id,
-                    organization_id: scope.organization_id.as_deref(),
+                    organization_id: Some(organization_id),
                     actor_user_id: &actor.user_id,
                     action: "provider_account.delete",
                     resource_type: "provider_account",
@@ -3460,10 +3511,22 @@ async fn upsert_provider_account_inner(
     {
         return validation(ctx, "metadata must be a JSON object");
     }
+    let Some(organization_id) = subject
+        .organization_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+    else {
+        return unauthorized_response(
+            ctx,
+            "authenticated runtime context organization scope is required",
+        );
+    };
     let payload = BackendProviderAccountPayload {
         id: provider_account_id,
         tenant_id: subject.tenant_id,
-        organization_id: subject.organization_id,
+        organization_id,
         account_no,
         provider_code,
         merchant_id,

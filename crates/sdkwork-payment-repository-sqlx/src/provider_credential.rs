@@ -12,7 +12,7 @@ const CERTIFICATE: &str = "certificate";
 /// `i64` scalar: an untyped `SELECT 1` literal is `INT4` and fails decoding
 /// with "Rust type `i64` (as SQL type `INT8`) is not compatible with SQL
 /// type `INT4`" under sqlx 0.9.
-const ENSURE_ACCOUNT_POSTGRES_SQL: &str = "SELECT 1::bigint FROM commerce_payment_provider_account WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND ((organization_id = CAST($3 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL)) AND deleted_at IS NULL";
+const ENSURE_ACCOUNT_POSTGRES_SQL: &str = "SELECT 1::bigint FROM commerce_payment_provider_account WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT) AND deleted_at IS NULL";
 #[derive(Clone, Default)]
 pub struct ProviderCredentialWrite {
     pub primary_secret: Option<String>,
@@ -51,19 +51,16 @@ impl ProviderCredentialWrite {
 pub async fn rotate_provider_credentials_in_transaction(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     provider_account_id: &str,
     write: ProviderCredentialWrite,
 ) -> Result<(), CommerceServiceError> {
-    // Platform rows persist the sentinel organization scope (`"0"`) so that
-    // personal-login (no-org) sessions never write NULL into the NOT NULL
-    // `organization_id` column (DATABASE_SPEC DB090).
-    let organization_id = Some(
-        organization_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("0"),
-    );
+    let organization_id = organization_id.trim();
+    if organization_id.is_empty() {
+        return Err(CommerceServiceError::unauthorized(
+            "payment provider credential requires a resolved organization id",
+        ));
+    }
     let encrypted = encrypt_writes(tenant_id, provider_account_id, write)?;
     if encrypted.is_empty() {
         return Ok(());
@@ -85,21 +82,15 @@ pub async fn rotate_provider_credentials_in_transaction(
     .execute(&mut **transaction)
     .await
     .map_err(store_error)?;
-    ensure_account_postgres(
-        transaction,
-        tenant_id,
-        organization_id,
-        provider_account_id,
-    )
-    .await?;
+    ensure_account_postgres(transaction, tenant_id, organization_id, provider_account_id).await?;
     for (kind, envelope) in encrypted {
         let version = sqlx::query_scalar::<_, i64>(
-            "SELECT COALESCE(MAX(version), 0) + 1 FROM commerce_payment_provider_credential WHERE tenant_id = CAST($1 AS TEXT) AND provider_account_id = CAST($2 AS TEXT) AND credential_kind = $3",
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM commerce_payment_provider_credential WHERE tenant_id = CAST($1 AS TEXT) AND organization_id = CAST($2 AS TEXT) AND provider_account_id = CAST($3 AS TEXT) AND credential_kind = $4",
         )
-        .bind(tenant_id).bind(provider_account_id).bind(kind)
+        .bind(tenant_id).bind(organization_id).bind(provider_account_id).bind(kind)
         .fetch_one(&mut **transaction).await.map_err(store_error)?;
-        sqlx::query("UPDATE commerce_payment_provider_credential SET status = 'superseded', updated_at = CURRENT_TIMESTAMP WHERE tenant_id = CAST($1 AS TEXT) AND provider_account_id = CAST($2 AS TEXT) AND credential_kind = $3 AND status = 'active' AND deleted_at IS NULL")
-            .bind(tenant_id).bind(provider_account_id).bind(kind)
+        sqlx::query("UPDATE commerce_payment_provider_credential SET status = 'superseded', updated_at = CURRENT_TIMESTAMP WHERE tenant_id = CAST($1 AS TEXT) AND organization_id = CAST($2 AS TEXT) AND provider_account_id = CAST($3 AS TEXT) AND credential_kind = $4 AND status = 'active' AND deleted_at IS NULL")
+            .bind(tenant_id).bind(organization_id).bind(provider_account_id).bind(kind)
             .execute(&mut **transaction).await.map_err(store_error)?;
         sqlx::query("INSERT INTO commerce_payment_provider_credential (id, tenant_id, organization_id, provider_account_id, credential_kind, ciphertext, encryption_key_id, encryption_algorithm, fingerprint_sha256, status, version) VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9, 'active', $10)")
             .bind(crate::entity_identity::next_snowflake_id()).bind(tenant_id).bind(organization_id)
@@ -107,7 +98,14 @@ pub async fn rotate_provider_credentials_in_transaction(
             .bind(envelope.encryption_key_id).bind(envelope.encryption_algorithm)
             .bind(envelope.fingerprint_sha256).bind(version)
             .execute(&mut **transaction).await.map_err(store_error)?;
-        update_legacy_marker_postgres(transaction, provider_account_id, kind).await?;
+        update_legacy_marker_postgres(
+            transaction,
+            tenant_id,
+            organization_id,
+            provider_account_id,
+            kind,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -116,7 +114,7 @@ pub async fn rotate_provider_credentials_in_transaction(
 pub async fn rotate_provider_credentials_postgres(
     pool: &PgPool,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     provider_account_id: &str,
     write: ProviderCredentialWrite,
 ) -> Result<(), CommerceServiceError> {
@@ -179,9 +177,9 @@ async fn fill_development_provider_credentials_locked(
     for row in accounts {
         let provider_account_id: String = row.try_get("id").unwrap_or_default();
         let tenant_id: String = row.try_get("tenant_id").unwrap_or_default();
-        let organization_id: Option<String> = row.try_get("organization_id").ok().flatten();
+        let organization_id: String = row.try_get("organization_id").unwrap_or_default();
         let provider_code: String = row.try_get("provider_code").unwrap_or_default();
-        if provider_account_id.is_empty() || tenant_id.is_empty() {
+        if provider_account_id.is_empty() || tenant_id.is_empty() || organization_id.is_empty() {
             continue;
         }
         let has_active_credentials = sqlx::query_scalar::<_, i64>(
@@ -205,7 +203,7 @@ async fn fill_development_provider_credentials_locked(
         rotate_provider_credentials_postgres(
             pool,
             &tenant_id,
-            organization_id.as_deref(),
+            &organization_id,
             &provider_account_id,
             ProviderCredentialWrite {
                 primary_secret: Some(generated.primary_secret),
@@ -240,10 +238,16 @@ async fn fill_development_provider_credentials_locked(
 pub async fn load_provider_credentials_postgres(
     pool: &PgPool,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     provider_account_id: &str,
 ) -> Result<ProviderCredentialSet, CommerceServiceError> {
-    let rows = sqlx::query("SELECT credential_kind, ciphertext, encryption_key_id, encryption_algorithm FROM commerce_payment_provider_credential WHERE tenant_id = CAST($1 AS TEXT) AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL)) AND provider_account_id = CAST($3 AS TEXT) AND status = 'active' AND deleted_at IS NULL")
+    let organization_id = organization_id.trim();
+    if organization_id.is_empty() {
+        return Err(CommerceServiceError::unauthorized(
+            "payment provider credential requires a resolved organization id",
+        ));
+    }
+    let rows = sqlx::query("SELECT credential_kind, ciphertext, encryption_key_id, encryption_algorithm FROM commerce_payment_provider_credential WHERE tenant_id = CAST($1 AS TEXT) AND organization_id = CAST($2 AS TEXT) AND provider_account_id = CAST($3 AS TEXT) AND status = 'active' AND deleted_at IS NULL")
         .bind(tenant_id).bind(organization_id).bind(provider_account_id)
         .fetch_all(pool).await.map_err(store_error)?;
     decrypt_rows(
@@ -318,7 +322,7 @@ fn decrypt_rows(
 async fn ensure_account_postgres(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     provider_account_id: &str,
 ) -> Result<(), CommerceServiceError> {
     let found = sqlx::query_scalar::<_, i64>(ENSURE_ACCOUNT_POSTGRES_SQL)
@@ -337,14 +341,18 @@ async fn ensure_account_postgres(
 }
 async fn update_legacy_marker_postgres(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: &str,
+    organization_id: &str,
     account_id: &str,
     kind: &str,
 ) -> Result<(), CommerceServiceError> {
     let column = credential_marker_column(kind)?;
-    let sql = format!("UPDATE commerce_payment_provider_account SET {column} = $1, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = CAST($2 AS TEXT)");
+    let sql = format!("UPDATE commerce_payment_provider_account SET {column} = $1, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = CAST($2 AS TEXT) AND tenant_id = CAST($3 AS TEXT) AND organization_id = CAST($4 AS TEXT)");
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(format!("database:{kind}"))
         .bind(account_id)
+        .bind(tenant_id)
+        .bind(organization_id)
         .execute(&mut **transaction)
         .await
         .map_err(store_error)?;
@@ -381,13 +389,13 @@ mod tests {
     }
 
     #[test]
-    fn ensure_account_probe_covers_tenant_and_organization_scopes() {
+    fn ensure_account_probe_binds_tenant_and_organization_scopes_exactly() {
         assert!(ENSURE_ACCOUNT_POSTGRES_SQL.contains("tenant_id = CAST($2 AS TEXT)"));
-        // DATABASE_SPEC DB090: the resolved organization scope is the sentinel or
-        // the claim value. A tenant-level probe binds `'0'`; `NULL` is never a
-        // scope, so the statement must not admit a NULL-organization row.
+        // DATABASE_SPEC DB090: the resolved organization scope is the sentinel
+        // or the claim value. It is never a nullable branch that can switch the
+        // probe to the tenant-global bucket.
         assert!(ENSURE_ACCOUNT_POSTGRES_SQL.contains("organization_id = CAST($3 AS TEXT)"));
-        assert!(ENSURE_ACCOUNT_POSTGRES_SQL.contains("organization_id = '0' AND $3 IS NULL"));
+        assert!(!ENSURE_ACCOUNT_POSTGRES_SQL.contains("$3 IS NULL"));
         assert!(!ENSURE_ACCOUNT_POSTGRES_SQL.contains("organization_id IS NULL"));
         assert!(ENSURE_ACCOUNT_POSTGRES_SQL.contains("deleted_at IS NULL"));
     }

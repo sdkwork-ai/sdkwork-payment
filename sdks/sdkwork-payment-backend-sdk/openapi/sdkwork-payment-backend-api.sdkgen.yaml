@@ -2311,6 +2311,7 @@
           "payments"
         ],
         "summary": "Provider accounts list.",
+        "description": "Lists provider accounts inside the caller's verified tenant and resolved organization scope. The scope comes only from the verified credential: a TENANT login binds organization_id 0 and an ORGANIZATION login binds its positive organization id; neither includes tenant-global 0 rows nor another organization's rows. Clients do not send an organization selector; declared filters only narrow within the resolved scope.",
         "operationId": "providerAccounts.list",
         "parameters": [
           {
@@ -2473,6 +2474,7 @@
           "payments"
         ],
         "summary": "Provider account create.",
+        "description": "Creates the provider account in the caller's verified tenant and resolved organization scope. The server derives tenant_id and organization_id from the verified credential; the request body has no organization selector and cannot write into tenant-global 0 or another organization. Credentials and the audit record are written in the same resolved scope.",
         "operationId": "providerAccounts.create",
         "parameters": [
           {
@@ -2606,6 +2608,7 @@
           "payments"
         ],
         "summary": "Provider account update.",
+        "description": "Updates only a provider account that belongs to the caller's verified tenant and resolved organization scope. The path providerAccountId is a resource identifier, never an organization selector: a tenant-global 0 or other-organization account is not found. The resolved scope cannot be overridden by the request.",
         "operationId": "providerAccounts.update",
         "parameters": [
           {
@@ -2755,7 +2758,7 @@
           "payments"
         ],
         "summary": "Provider account delete.",
-        "description": "Soft-deletes a provider account (marks deleted_at). Rejected with 409 while the account is still referenced by an active payment channel or sub-merchant.",
+        "description": "Soft-deletes only a provider account in the caller's verified tenant and resolved organization scope. A tenant-global 0 or other-organization account is not found; the resolved scope cannot be overridden by the request. Rejected with 409 while the account is still referenced by an active payment channel or sub-merchant.",
         "operationId": "providerAccounts.delete",
         "parameters": [
           {
@@ -2876,7 +2879,7 @@
           "payments"
         ],
         "summary": "Provider account credential connectivity test.",
-        "description": "Dev config: verifies provider credentials by invoking the lowest-cost PSP API (e.g., Stripe /balance, Alipay sandbox ping, WeChat Pay rate limit query). Updates last_tested_at and last_test_status on the provider account.",
+        "description": "Tests credentials only for a provider account in the caller's verified tenant and resolved organization scope. A tenant-global 0 or other-organization account is not found; the resolved scope cannot be overridden by the request. Dev config: verifies provider credentials by invoking the lowest-cost PSP API (e.g., Stripe /balance, Alipay sandbox ping, WeChat Pay rate limit query). Updates last_tested_at and last_test_status on the provider account.",
         "operationId": "providerAccounts.test",
         "parameters": [
           {
@@ -3038,7 +3041,7 @@
           "payments"
         ],
         "summary": "Provider account credentials read (masked previews).",
-        "description": "Returns masked previews (**** + last four characters) of the account active credentials for operator confirmation. Plaintext secrets are never returned; replacement happens only through the credentials rotate command. Requires the credential rotation permission.",
+        "description": "Returns masked previews (**** + last four characters) only for a provider account in the caller's verified tenant and resolved organization scope. The credential rows are read with the same resolved scope; a tenant-global 0 or other-organization account is not found and no preview is returned. Clients do not send an organization selector. Plaintext secrets are never returned; replacement happens only through the credentials rotate command. Requires the credential rotation permission.",
         "operationId": "providerAccounts.credentials.retrieve",
         "parameters": [
           {
@@ -3156,7 +3159,7 @@
           "payments"
         ],
         "summary": "Provider account credential rotation.",
-        "description": "Rotates encrypted database credential versions for a provider account and supersedes the previous active versions.",
+        "description": "Rotates encrypted database credential versions only for a provider account in the caller's verified tenant and resolved organization scope. The account check, credential version history, and audit record all bind the same resolved scope; a tenant-global 0 or other-organization account is not found.",
         "operationId": "providerAccounts.credentials.rotate",
         "parameters": [
           {
@@ -5811,9 +5814,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -5832,7 +5832,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CheckoutScenePolicyResponse"
+                  "$ref": "#/components/schemas/CheckoutScenePolicyResolution"
                 }
               }
             }
@@ -11640,32 +11640,6 @@
             "format": "date-time"
           }
         }
-      },
-      "CheckoutScenePolicyResponse": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/SdkWorkApiResponse"
-          },
-          {
-            "type": "object",
-            "required": [
-              "data"
-            ],
-            "properties": {
-              "data": {
-                "type": "object",
-                "required": [
-                  "item"
-                ],
-                "properties": {
-                  "item": {
-                    "$ref": "#/components/schemas/CheckoutScenePolicyItem"
-                  }
-                }
-              }
-            }
-          }
-        ]
       },
       "CheckoutScenePolicyItem": {
         "type": "object",

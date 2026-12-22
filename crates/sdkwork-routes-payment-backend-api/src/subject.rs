@@ -15,8 +15,11 @@ pub(crate) struct AppRuntimeSubject {
 /// `LoginScope::Tenant` — are scoped to tenant-level payment rows
 /// (`organization_id = '0'`) by the query layer, matching how the IAM and
 /// cloudrouter backend surfaces treat tenant logins. `NULL` is never a scope
-/// (`DATABASE_SPEC.md` DB090). The backend surface still requires an active
-/// member principal (`IamAppContext::can_access_backend_api`).
+/// (`DATABASE_SPEC.md` DB090), so a context without a resolved organization
+/// scope is rejected here instead of being allowed to reach a SQL predicate that
+/// might treat the absence as the tenant-global bucket. The backend surface
+/// still requires an active member principal
+/// (`IamAppContext::can_access_backend_api`).
 pub(crate) fn backend_runtime_subject_from_extension(
     context: Option<Extension<IamAppContext>>,
 ) -> Result<AppRuntimeSubject, String> {
@@ -38,11 +41,12 @@ fn app_runtime_subject_from_iam(context: &IamAppContext) -> Result<AppRuntimeSub
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_owned);
+        .ok_or_else(|| "authenticated runtime context organization scope is required".to_owned())?
+        .to_owned();
 
     Ok(AppRuntimeSubject {
         tenant_id,
-        organization_id,
+        organization_id: Some(organization_id),
         user_id: required_context_text(&context.user_id, "user_id")?,
     })
 }
@@ -110,6 +114,25 @@ mod tests {
         let subject = backend_runtime_subject_from_extension(Some(Extension(context)))
             .expect("organization session must be accepted");
         assert_eq!(subject.organization_id.as_deref(), Some("100002"));
+    }
+
+    #[test]
+    fn missing_resolved_organization_scope_is_rejected() {
+        // `IamAppContext::new` normalizes the verified tenant session to the
+        // sentinel `"0"`. A context that reaches a payment route without any
+        // resolved scope must never be interpreted as tenant-global or as an
+        // optional SQL predicate: it fails at the boundary.
+        let mut context = member_context(None);
+        context.organization_id = None;
+        let error = backend_runtime_subject_from_extension(Some(Extension(context)))
+            .expect_err("a context without a resolved organization scope must be rejected");
+        assert!(error.contains("organization scope"));
+
+        let mut context = member_context(None);
+        context.organization_id = Some("   ".to_owned());
+        let error = backend_runtime_subject_from_extension(Some(Extension(context)))
+            .expect_err("a blank organization scope must be rejected");
+        assert!(error.contains("organization scope"));
     }
 
     #[test]

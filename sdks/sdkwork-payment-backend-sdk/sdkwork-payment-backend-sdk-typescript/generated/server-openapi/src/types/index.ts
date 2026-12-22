@@ -81,7 +81,6 @@ export type { CertificateListResponse } from './certificate-list-response';
 export type { PaymentAttempt } from './payment-attempt';
 export type { PaymentAttemptListResponse } from './payment-attempt-list-response';
 export type { WebhookEvent } from './webhook-event';
-export type { CheckoutScenePolicyResponse } from './checkout-scene-policy-response';
 export type { CheckoutScenePolicyItem } from './checkout-scene-policy-item';
 export type { CheckoutScenePolicyListResponse } from './checkout-scene-policy-list-response';
 export type { CheckoutScenePolicyUpsertRequest } from './checkout-scene-policy-upsert-request';

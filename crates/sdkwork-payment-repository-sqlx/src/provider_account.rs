@@ -327,10 +327,20 @@ async fn hydrate_postgres(
     mut record: PaymentProviderAccountRecord,
 ) -> Result<PaymentProviderAccountRecord, CommerceServiceError> {
     if uses_database_credentials(&record) {
+        let Some(organization_id) = record
+            .organization_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return Err(CommerceServiceError::storage(
+                "payment provider account is missing its resolved organization scope",
+            ));
+        };
         let credentials = load_provider_credentials_postgres(
             pool,
             &record.tenant_id,
-            record.organization_id.as_deref(),
+            organization_id,
             &record.id,
         )
         .await?;

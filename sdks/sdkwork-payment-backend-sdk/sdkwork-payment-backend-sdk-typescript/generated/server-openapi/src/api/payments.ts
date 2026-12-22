@@ -283,10 +283,6 @@ export interface PaymentsCheckoutScenePoliciesListParams {
   pageSize?: number;
 }
 
-export interface PaymentsCheckoutScenePoliciesUpdateParams {
-  idempotencyKey: string;
-}
-
 export interface PaymentsCheckoutScenePoliciesRetrieveParams {
   scene?: string;
   appArchitecture?: string;
@@ -312,14 +308,8 @@ export class PaymentsCheckoutScenePoliciesApi {
   }
 
 /** Create or replace a checkout scene rule. */
-  async update(policyId: string, body: CheckoutScenePolicyUpsertRequest, params: PaymentsCheckoutScenePoliciesUpdateParams, requestOptions?: ApiRequestOptions): Promise<CheckoutScenePolicyItem> {
-    const requestHeaders = buildRequestHeaders(
-      {
-        'Idempotency-Key': { value: params.idempotencyKey, style: 'simple', explode: false },
-      },
-      {}
-    );
-    return this.client.request<CheckoutScenePolicyItem>(backendApiPath(`/payments/checkout_scene_policies/${serializePathParameter(policyId, { name: 'policyId', style: 'simple', explode: false })}`), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'PUT' as any, body, contentType: 'application/json', ...(requestHeaders !== undefined ? { headers: requestHeaders } : {}), sdkworkUnwrapKind: 'item' });
+  async update(policyId: string, body: CheckoutScenePolicyUpsertRequest, requestOptions?: ApiRequestOptions): Promise<{ configured: boolean; productCode?: string | null; matchedScope?: string | null; }> {
+    return this.client.request<{ configured: boolean; productCode?: string | null; matchedScope?: string | null; }>(backendApiPath(`/payments/checkout_scene_policies/${serializePathParameter(policyId, { name: 'policyId', style: 'simple', explode: false })}`), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'PUT' as any, body, contentType: 'application/json', sdkworkUnwrapKind: 'data' });
   }
 
 /** Resolve the checkout product for a buyer context. */

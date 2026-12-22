@@ -96,6 +96,7 @@ async fn provider_account_pool(label: &str) -> Option<PgPool> {
         CREATE TABLE commerce_payment_provider_credential (
             id TEXT PRIMARY KEY,
             tenant_id TEXT NOT NULL,
+            organization_id TEXT NOT NULL DEFAULT '0',
             provider_account_id TEXT NOT NULL,
             credential_kind TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'active',
@@ -110,10 +111,10 @@ async fn provider_account_pool(label: &str) -> Option<PgPool> {
             ('pa-2', '100001', '0', 'A2', 'wechat', 'M2', 'Same-time A', 'active', '2026-03-01T00:00:00Z'),
             ('pa-3', '100001', '0', 'A3', 'wechat', 'M3', 'Same-time B', 'active', '2026-03-01T00:00:00Z');
         INSERT INTO commerce_payment_provider_credential
-            (id, tenant_id, provider_account_id, credential_kind, status)
+            (id, tenant_id, organization_id, provider_account_id, credential_kind, status)
         VALUES
-            ('cred-1', '100001', 'pa-1', 'primary_secret', 'active'),
-            ('cred-3', '100001', 'pa-3', 'primary_secret', 'active');
+            ('cred-1', '100001', '0', 'pa-1', 'primary_secret', 'active'),
+            ('cred-3', '100001', '0', 'pa-3', 'primary_secret', 'active');
         "#
         .to_string(),
     ))

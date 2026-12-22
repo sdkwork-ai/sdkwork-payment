@@ -712,9 +712,10 @@ async fn rotate_provider_credentials(
         Ok(subject) => subject,
         Err(response) => return response,
     };
-    if let Err(response) = validate_command(ctx, &headers, "provider-credential-rotate", &body) {
-        return response;
-    }
+    let write = match validate_command(ctx, &headers, "provider-credential-rotate", &body) {
+        Ok(write) => write,
+        Err(response) => return response,
+    };
     let primary_secret = match required_text(&body.primary_secret, "primarySecret", ctx) {
         Ok(value) => value,
         Err(response) => return response,
@@ -727,6 +728,7 @@ async fn rotate_provider_credentials(
         normalized(body.webhook_secret),
         normalized(body.certificate),
         body.invalidate_previous,
+        Some(write.request_no.as_str()),
     )
     .await
     {
@@ -3814,6 +3816,26 @@ fn require_subject(
         .map_err(|message| unauthorized(ctx, message))
 }
 
+/// Resolved organization scope bound by provider-account admin statements.
+///
+/// IAM already projects tenant logins to `"0"` and organization logins to their
+/// positive claim id. A missing scope fails closed instead of reaching a SQL
+/// predicate that could interpret the absence as the tenant-global bucket.
+fn resolved_subject_organization(
+    subject: &AppRuntimeSubject,
+) -> Result<&str, sdkwork_contract_service::CommerceServiceError> {
+    subject
+        .organization_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            sdkwork_contract_service::CommerceServiceError::unauthorized(
+                "payment provider account requires a resolved organization id",
+            )
+        })
+}
+
 #[allow(clippy::result_large_err)]
 fn validate_command<T: Serialize>(
     ctx: Option<&WebRequestContext>,
@@ -3950,14 +3972,15 @@ async fn load_provider_account(
     subject: &AppRuntimeSubject,
     id: &str,
 ) -> Result<Option<ProviderAccountRecord>, sdkwork_contract_service::CommerceServiceError> {
+    let organization_id = resolved_subject_organization(subject)?;
     match pool {
         IntegrationPool::Postgres(pool) => {
             let row = sqlx::query(
-                "SELECT id, provider_code, merchant_id, environment, secret_ref, webhook_secret_ref, certificate_ref, CAST(metadata AS TEXT) AS metadata FROM commerce_payment_provider_account WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND ((organization_id = CAST($3 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL)) AND deleted_at IS NULL LIMIT 1",
+                "SELECT id, provider_code, merchant_id, environment, secret_ref, webhook_secret_ref, certificate_ref, CAST(metadata AS TEXT) AS metadata FROM commerce_payment_provider_account WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT) AND deleted_at IS NULL LIMIT 1",
             )
             .bind(id)
             .bind(&subject.tenant_id)
-            .bind(&subject.organization_id)
+            .bind(organization_id)
             .fetch_optional(pool)
             .await
             .map_err(storage)?;
@@ -3969,7 +3992,7 @@ async fn load_provider_account(
                             sdkwork_payment_repository_sqlx::load_provider_credentials_postgres(
                                 pool,
                                 &subject.tenant_id,
-                                subject.organization_id.as_deref(),
+                                organization_id,
                                 id,
                             )
                             .await?;
@@ -4020,11 +4043,17 @@ async fn update_provider_test_status(
     tested_at: &str,
     status: &str,
 ) -> Result<(), sdkwork_contract_service::CommerceServiceError> {
+    let organization_id = resolved_subject_organization(subject)?;
     match pool {
         IntegrationPool::Postgres(pool) => {
-            sqlx::query("UPDATE commerce_payment_provider_account SET last_tested_at = CAST($1 AS TIMESTAMPTZ), last_test_status = $2, updated_at = CAST($1 AS TIMESTAMPTZ) WHERE id = CAST($3 AS TEXT) AND tenant_id = CAST($4 AS TEXT) AND ((organization_id = CAST($5 AS TEXT)) OR (organization_id = '0' AND $5 IS NULL)) AND deleted_at IS NULL")
-                .bind(tested_at).bind(status).bind(id).bind(&subject.tenant_id).bind(&subject.organization_id)
+            let result = sqlx::query("UPDATE commerce_payment_provider_account SET last_tested_at = CAST($1 AS TIMESTAMPTZ), last_test_status = $2, updated_at = CAST($1 AS TIMESTAMPTZ) WHERE id = CAST($3 AS TEXT) AND tenant_id = CAST($4 AS TEXT) AND organization_id = CAST($5 AS TEXT) AND deleted_at IS NULL")
+                .bind(tested_at).bind(status).bind(id).bind(&subject.tenant_id).bind(organization_id)
                 .execute(pool).await.map_err(storage)?;
+            if result.rows_affected() == 0 {
+                return Err(sdkwork_contract_service::CommerceServiceError::not_found(
+                    "payment provider account was not found",
+                ));
+            }
         }
     }
     Ok(())
@@ -4038,26 +4067,51 @@ async fn rotate_credentials(
     webhook_secret: Option<String>,
     certificate: Option<String>,
     invalidate_previous: bool,
+    request_no: Option<&str>,
 ) -> Result<Option<Value>, sdkwork_contract_service::CommerceServiceError> {
+    let organization_id = resolved_subject_organization(subject)?;
     let rotated_at = now_string();
     let metadata_patch = json!({"previousCredentialsInvalidated": invalidate_previous, "credentialsRotatedAt": rotated_at});
     match pool {
         IntegrationPool::Postgres(pool) => {
-            sdkwork_payment_repository_sqlx::rotate_provider_credentials_postgres(
-                pool,
+            let write = sdkwork_payment_repository_sqlx::ProviderCredentialWrite {
+                primary_secret: Some(primary_secret),
+                webhook_secret,
+                certificate,
+            };
+            let credential_kinds = write.credential_kinds();
+            let mut transaction = pool.begin().await.map_err(storage)?;
+            sdkwork_payment_repository_sqlx::rotate_provider_credentials_in_transaction(
+                &mut transaction,
                 &subject.tenant_id,
-                subject.organization_id.as_deref(),
+                organization_id,
                 id,
-                sdkwork_payment_repository_sqlx::ProviderCredentialWrite {
-                    primary_secret: Some(primary_secret),
-                    webhook_secret,
-                    certificate,
+                write,
+            )
+            .await?;
+            let result = sqlx::query("UPDATE commerce_payment_provider_account SET metadata = COALESCE(metadata, '{}'::jsonb) || CAST($1 AS JSONB), last_tested_at = NULL, last_test_status = NULL, updated_at = CAST($2 AS TIMESTAMPTZ) WHERE id = CAST($3 AS TEXT) AND tenant_id = CAST($4 AS TEXT) AND organization_id = CAST($5 AS TEXT) AND deleted_at IS NULL")
+                .bind(metadata_patch.to_string()).bind(&rotated_at).bind(id).bind(&subject.tenant_id).bind(organization_id)
+                .execute(&mut *transaction).await.map_err(storage)?;
+            if result.rows_affected() == 0 {
+                return Err(sdkwork_contract_service::CommerceServiceError::not_found(
+                    "payment provider account was not found",
+                ));
+            }
+            sdkwork_payment_repository_sqlx::record_admin_audit_event_in_transaction(
+                &mut transaction,
+                &sdkwork_payment_repository_sqlx::AdminAuditEvent {
+                    tenant_id: &subject.tenant_id,
+                    organization_id: Some(organization_id),
+                    actor_user_id: &subject.user_id,
+                    action: "payment_provider_credential.rotate",
+                    resource_type: "provider_account",
+                    resource_id: id,
+                    request_no,
+                    detail: json!({ "credentialKinds": credential_kinds }),
                 },
             )
             .await?;
-            sqlx::query("UPDATE commerce_payment_provider_account SET metadata = COALESCE(metadata, '{}'::jsonb) || CAST($1 AS JSONB), last_tested_at = NULL, last_test_status = NULL, updated_at = CAST($2 AS TIMESTAMPTZ) WHERE id = CAST($3 AS TEXT) AND tenant_id = CAST($4 AS TEXT) AND ((organization_id = CAST($5 AS TEXT)) OR (organization_id = '0' AND $5 IS NULL)) AND deleted_at IS NULL")
-                .bind(metadata_patch.to_string()).bind(&rotated_at).bind(id).bind(&subject.tenant_id).bind(&subject.organization_id)
-                .execute(pool).await.map_err(storage)?;
+            transaction.commit().await.map_err(storage)?;
         }
     }
     load_provider_account(pool, subject, id)
