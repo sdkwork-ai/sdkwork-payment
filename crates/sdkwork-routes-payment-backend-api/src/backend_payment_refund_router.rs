@@ -934,7 +934,7 @@ async fn submit_provider_refund(
                 )
             })?;
             ensure_postgres_account_refund_capability(pool, subject, provider_account_id).await?;
-            let account = load_provider_account_for_existing_payment_postgres(
+            let mut account = load_provider_account_for_existing_payment_postgres(
                 pool,
                 &subject.tenant_id,
                 subject.organization_id.as_deref(),
@@ -944,6 +944,25 @@ async fn submit_provider_refund(
             .ok_or_else(|| {
                 CommerceServiceError::conflict("original payment account is unavailable")
             })?;
+            if attempt
+                .provider_code
+                .eq_ignore_ascii_case("wechat_pay")
+            {
+                let provider_app_id = attempt.provider_app_id.as_deref().ok_or_else(|| {
+                    CommerceServiceError::conflict(
+                        "original WeChat payment has no AppID snapshot",
+                    )
+                })?;
+                if !account.metadata.is_object() {
+                    account.metadata = serde_json::json!({});
+                }
+                if let Some(metadata) = account.metadata.as_object_mut() {
+                    metadata.insert(
+                        "appId".to_owned(),
+                        serde_json::Value::String(provider_app_id.to_owned()),
+                    );
+                }
+            }
             // Same resolution as the payment success callback: the tenant
             // notify domain owns the URL, the deployment webhook base is the
             // fallback, and channels without a refund-notify contract drop it

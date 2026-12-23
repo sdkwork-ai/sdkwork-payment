@@ -123,5 +123,17 @@ export type { CheckAttemptStatusResultResponse } from './check-attempt-status-re
 export type { WebhookSignatureTestCommand } from './webhook-signature-test-command';
 export type { WebhookSignatureTestResult } from './webhook-signature-test-result';
 export type { WebhookSignatureTestResultResponse } from './webhook-signature-test-result-response';
+export type { PaymentApp } from './payment-app';
+export type { PaymentMerchant } from './payment-merchant';
+export type { MerchantBinding } from './merchant-binding';
+export type { PaymentAppResponse } from './payment-app-response';
+export type { PaymentAppListResponse } from './payment-app-list-response';
+export type { PaymentMerchantListResponse } from './payment-merchant-list-response';
+export type { MerchantBindingResponse } from './merchant-binding-response';
+export type { MerchantBindingListResponse } from './merchant-binding-list-response';
+export type { CreatePaymentAppCommand } from './create-payment-app-command';
+export type { UpdatePaymentAppCommand } from './update-payment-app-command';
+export type { CreateMerchantBindingCommand } from './create-merchant-binding-command';
+export type { UpdateMerchantBindingCommand } from './update-merchant-binding-command';
 export type { WebhookEventsReplayRequest } from './webhook-events-replay-request';
 export type { ReconciliationRunsExecuteRequest } from './reconciliation-runs-execute-request';

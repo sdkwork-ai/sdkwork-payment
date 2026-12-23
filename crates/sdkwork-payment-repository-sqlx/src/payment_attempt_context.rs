@@ -15,6 +15,9 @@ pub struct PaymentAttemptProviderContext {
     pub tenant_id: String,
     pub idempotency_key: String,
     pub provider_transaction_id: Option<String>,
+    /// Immutable AppID snapshot selected for this attempt. Refunds and
+    /// reconciliation must use it instead of current merchant configuration.
+    pub provider_app_id: Option<String>,
     pub payment_metadata: serde_json::Value,
 }
 fn provider_transaction_id_from_callback_payload(payload: &str) -> Option<String> {
@@ -113,6 +116,7 @@ pub async fn load_payment_attempt_provider_context_postgres(
     let row = sqlx::query(
         r#"
         SELECT pa.id, pa.channel_id, c.provider_account_id, pa.provider_code, pa.out_trade_no,
+               pa.provider_app_id,
                CAST(pa.amount AS BIGINT)::TEXT AS amount, pa.currency_code, pa.tenant_id,
                pa.callback_payload, pa.idempotency_key
         FROM commerce_payment_attempt pa
@@ -145,6 +149,7 @@ pub async fn load_payment_attempt_provider_context_postgres(
             provider_transaction_id: provider_transaction_id_from_callback_payload(
                 &callback_payload,
             ),
+            provider_app_id: row.try_get("provider_app_id").ok().flatten(),
             payment_metadata: payment_metadata_from_callback_payload(&callback_payload),
         }
     }))
@@ -156,6 +161,7 @@ pub async fn load_payment_attempt_provider_context_by_id_postgres(
     let row = sqlx::query(
         r#"
         SELECT pa.id, pa.channel_id, c.provider_account_id, pa.provider_code, pa.out_trade_no,
+               pa.provider_app_id,
                CAST(pa.amount AS BIGINT)::TEXT AS amount, pa.currency_code, pa.tenant_id,
                pa.callback_payload, pa.idempotency_key
         FROM commerce_payment_attempt pa
@@ -189,6 +195,7 @@ pub async fn load_payment_attempt_provider_context_by_id_postgres(
             provider_transaction_id: provider_transaction_id_from_callback_payload(
                 &callback_payload,
             ),
+            provider_app_id: row.try_get("provider_app_id").ok().flatten(),
             payment_metadata: payment_metadata_from_callback_payload(&callback_payload),
         }
     }))
@@ -307,6 +314,8 @@ pub struct WebhookAttemptContext {
     pub tenant_id: String,
     pub organization_id: Option<String>,
     pub provider_code: String,
+    pub provider_account_id: Option<String>,
+    pub provider_app_id: Option<String>,
 }
 pub async fn load_webhook_attempt_context_by_out_trade_no_postgres(
     pool: &Pool<Postgres>,
@@ -315,7 +324,7 @@ pub async fn load_webhook_attempt_context_by_out_trade_no_postgres(
 ) -> Result<Option<WebhookAttemptContext>, CommerceServiceError> {
     let rows = sqlx::query(
         r#"
-        SELECT tenant_id, organization_id, provider_code
+        SELECT tenant_id, organization_id, provider_code, provider_account_id, provider_app_id
         FROM commerce_payment_attempt
         WHERE provider_code = CAST($1 AS TEXT)
           AND out_trade_no = CAST($2 AS TEXT)
@@ -338,6 +347,8 @@ pub async fn load_webhook_attempt_context_by_out_trade_no_postgres(
             tenant_id: string_cell(row, "tenant_id"),
             organization_id: row.try_get("organization_id").ok().flatten(),
             provider_code: string_cell(row, "provider_code"),
+            provider_account_id: row.try_get("provider_account_id").ok().flatten(),
+            provider_app_id: row.try_get("provider_app_id").ok().flatten(),
         })),
     }
 }

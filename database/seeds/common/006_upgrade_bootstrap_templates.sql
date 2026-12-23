@@ -75,7 +75,7 @@ SET merchant_id = '1900977762',
     secret_ref = 'database:primary_secret',
     webhook_secret_ref = 'database:webhook_secret',
     certificate_ref = 'database:certificate',
-    metadata = '{"bootstrap":true,"appId":"wxf82c8051283ea5cf","merchantSerialNo":"2BBB5DA90616A3B93D9AA0EBCF2D1EF1BBCEAC70","notifyUrl":"https://api.sdkwork.com/app/v3/api/orders/payments/webhooks/wechat_pay"}',
+    metadata = '{"bootstrap":true,"merchantSerialNo":"2BBB5DA90616A3B93D9AA0EBCF2D1EF1BBCEAC70","notifyUrl":"https://api.sdkwork.com/app/v3/api/orders/payments/webhooks/wechat_pay"}',
     updated_at = CURRENT_TIMESTAMP
 WHERE id = 'bootstrap-payment-provider-wechat-pay'
   AND status <> 'active'

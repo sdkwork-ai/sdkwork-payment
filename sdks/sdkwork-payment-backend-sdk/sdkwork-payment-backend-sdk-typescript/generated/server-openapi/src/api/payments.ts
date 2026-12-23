@@ -1,8 +1,164 @@
 import { backendApiPath } from './paths';
 import type { ApiRequestOptions, HttpClient } from '../http/client';
 
-import type { AuditEvent, CashierTokenKeySetCommand, CashierTokenSecretReveal, CashierTokenSetting, CashierTokenSettingRotateCommand, CashierTokenSettingUpdateCommand, Certificate, CheckAttemptStatusCommand, CheckAttemptStatusResult, CheckoutScenePolicyItem, CheckoutScenePolicyUpsertRequest, CreateCertificateCommand, CreatePaymentChannelCommand, CreatePaymentMethodCommand, CreateProviderAccountCommand, CreateReconciliationRunCommand, CreateRefundCommand, CreateRouteRuleCommand, CreateSubMerchantCommand, CreateTestPaymentCommand, CredentialRotateCommand, NotifyDomain, NotifyDomainCreateRequest, NotifyDomainUpdateRequest, PageInfo, PaymentAttempt, PaymentChannel, PaymentDomainSetting, PaymentEvent, PaymentIntent, PaymentIntentSummary, PaymentMethod, ProviderAccount, ProviderAccountTestCommand, ProviderAccountTestResult, ReconciliationRun, ReconciliationRunsExecuteRequest, Refund, RefundSummary, RetryRefundCommand, RouteRule, SandboxTriggerCommand, SandboxTriggerResult, SdkWorkCommandData, SubMerchant, TestPayment, TestPaymentActionResult, TestPaymentCancelCommand, TestPaymentNotificationCommand, TestPaymentNotificationResult, TestPaymentProducts, TestPaymentRefundCommand, TestPaymentRefundResult, TestPaymentSettleCommand, UpdatePaymentChannelCommand, UpdatePaymentDomainSettingRequest, UpdatePaymentMethodCommand, UpdateProviderAccountCommand, UpdateRouteRuleCommand, UpdateSubMerchantCommand, WebhookEvent, WebhookEventsReplayRequest, WebhookSignatureTestCommand, WebhookSignatureTestResult } from '../types';
+import type { AuditEvent, CashierTokenKeySetCommand, CashierTokenSecretReveal, CashierTokenSetting, CashierTokenSettingRotateCommand, CashierTokenSettingUpdateCommand, Certificate, CheckAttemptStatusCommand, CheckAttemptStatusResult, CheckoutScenePolicyItem, CheckoutScenePolicyUpsertRequest, CreateCertificateCommand, CreateMerchantBindingCommand, CreatePaymentAppCommand, CreatePaymentChannelCommand, CreatePaymentMethodCommand, CreateProviderAccountCommand, CreateReconciliationRunCommand, CreateRefundCommand, CreateRouteRuleCommand, CreateSubMerchantCommand, CreateTestPaymentCommand, CredentialRotateCommand, MerchantBinding, NotifyDomain, NotifyDomainCreateRequest, NotifyDomainUpdateRequest, PageInfo, PaymentApp, PaymentAttempt, PaymentChannel, PaymentDomainSetting, PaymentEvent, PaymentIntent, PaymentIntentSummary, PaymentMerchant, PaymentMethod, ProviderAccount, ProviderAccountTestCommand, ProviderAccountTestResult, ReconciliationRun, ReconciliationRunsExecuteRequest, Refund, RefundSummary, RetryRefundCommand, RouteRule, SandboxTriggerCommand, SandboxTriggerResult, SdkWorkCommandData, SubMerchant, TestPayment, TestPaymentActionResult, TestPaymentCancelCommand, TestPaymentNotificationCommand, TestPaymentNotificationResult, TestPaymentProducts, TestPaymentRefundCommand, TestPaymentRefundResult, TestPaymentSettleCommand, UpdateMerchantBindingCommand, UpdatePaymentAppCommand, UpdatePaymentChannelCommand, UpdatePaymentDomainSettingRequest, UpdatePaymentMethodCommand, UpdateProviderAccountCommand, UpdateRouteRuleCommand, UpdateSubMerchantCommand, WebhookEvent, WebhookEventsReplayRequest, WebhookSignatureTestCommand, WebhookSignatureTestResult } from '../types';
 
+
+export interface PaymentsMerchantBindingsListParams {
+  page?: number;
+  pageSize?: number;
+  paymentAppId?: string;
+  merchantId?: string;
+}
+
+export interface PaymentsMerchantBindingsCreateParams {
+  idempotencyKey: string;
+}
+
+export interface PaymentsMerchantBindingsUpdateParams {
+  idempotencyKey: string;
+}
+
+export class PaymentsMerchantBindingsApi {
+  private client: HttpClient;
+
+  constructor(client: HttpClient) {
+    this.client = client;
+  }
+
+
+/** Merchant bindings list. */
+  async list(params?: PaymentsMerchantBindingsListParams, requestOptions?: ApiRequestOptions): Promise<{ items: MerchantBinding[]; pageInfo: PageInfo; }> {
+    const query = buildQueryString([
+      { name: 'page', value: params?.page, style: 'form', explode: true, allowReserved: false },
+      { name: 'page_size', value: params?.pageSize, style: 'form', explode: true, allowReserved: false },
+      { name: 'payment_app_id', value: params?.paymentAppId, style: 'form', explode: true, allowReserved: false },
+      { name: 'merchant_id', value: params?.merchantId, style: 'form', explode: true, allowReserved: false },
+    ]);
+    return this.client.request<{ items: MerchantBinding[]; pageInfo: PageInfo; }>(appendQueryString(backendApiPath(`/payments/merchant_bindings`), query), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'GET' as any, sdkworkUnwrapKind: 'page' });
+  }
+
+/** Merchant binding create. */
+  async create(body: CreateMerchantBindingCommand, params: PaymentsMerchantBindingsCreateParams, requestOptions?: ApiRequestOptions): Promise<MerchantBinding> {
+    const requestHeaders = buildRequestHeaders(
+      {
+        'Idempotency-Key': { value: params.idempotencyKey, style: 'simple', explode: false },
+      },
+      {}
+    );
+    return this.client.request<MerchantBinding>(backendApiPath(`/payments/merchant_bindings`), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'POST' as any, body, contentType: 'application/json', ...(requestHeaders !== undefined ? { headers: requestHeaders } : {}), sdkworkUnwrapKind: 'item' });
+  }
+
+/** Merchant binding update. */
+  async update(bindingId: string, body: UpdateMerchantBindingCommand, params: PaymentsMerchantBindingsUpdateParams, requestOptions?: ApiRequestOptions): Promise<MerchantBinding> {
+    const requestHeaders = buildRequestHeaders(
+      {
+        'Idempotency-Key': { value: params.idempotencyKey, style: 'simple', explode: false },
+      },
+      {}
+    );
+    return this.client.request<MerchantBinding>(backendApiPath(`/payments/merchant_bindings/${serializePathParameter(bindingId, { name: 'bindingId', style: 'simple', explode: false })}`), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'PATCH' as any, body, contentType: 'application/json', ...(requestHeaders !== undefined ? { headers: requestHeaders } : {}), sdkworkUnwrapKind: 'item' });
+  }
+
+/** Delete relationship resource. */
+  async delete(bindingId: string, requestOptions?: ApiRequestOptions): Promise<void> {
+    return this.client.request<void>(backendApiPath(`/payments/merchant_bindings/${serializePathParameter(bindingId, { name: 'bindingId', style: 'simple', explode: false })}`), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'DELETE' as any });
+  }
+}
+
+export interface PaymentsPaymentMerchantsListParams {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  providerCode?: string;
+  environment?: 'development' | 'sandbox' | 'production';
+  status?: 'active' | 'inactive' | 'deprecated';
+}
+
+export class PaymentsPaymentMerchantsApi {
+  private client: HttpClient;
+
+  constructor(client: HttpClient) {
+    this.client = client;
+  }
+
+
+/** Payment merchants list. */
+  async list(params?: PaymentsPaymentMerchantsListParams, requestOptions?: ApiRequestOptions): Promise<{ items: PaymentMerchant[]; pageInfo: PageInfo; }> {
+    const query = buildQueryString([
+      { name: 'page', value: params?.page, style: 'form', explode: true, allowReserved: false },
+      { name: 'page_size', value: params?.pageSize, style: 'form', explode: true, allowReserved: false },
+      { name: 'q', value: params?.q, style: 'form', explode: true, allowReserved: false },
+      { name: 'provider_code', value: params?.providerCode, style: 'form', explode: true, allowReserved: false },
+      { name: 'environment', value: params?.environment, style: 'form', explode: true, allowReserved: false },
+      { name: 'status', value: params?.status, style: 'form', explode: true, allowReserved: false },
+    ]);
+    return this.client.request<{ items: PaymentMerchant[]; pageInfo: PageInfo; }>(appendQueryString(backendApiPath(`/payments/payment_merchants`), query), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'GET' as any, sdkworkUnwrapKind: 'page' });
+  }
+}
+
+export interface PaymentsPaymentAppsListParams {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  providerCode?: string;
+  sourceKind?: 'iam_resource_account' | 'deploy_application';
+  sourceId?: string;
+  status?: 'active' | 'inactive';
+}
+
+export interface PaymentsPaymentAppsCreateParams {
+  idempotencyKey: string;
+}
+
+export interface PaymentsPaymentAppsUpdateParams {
+  idempotencyKey: string;
+}
+
+export class PaymentsPaymentAppsApi {
+  private client: HttpClient;
+
+  constructor(client: HttpClient) {
+    this.client = client;
+  }
+
+
+/** Payment application identities list. */
+  async list(params?: PaymentsPaymentAppsListParams, requestOptions?: ApiRequestOptions): Promise<{ items: PaymentApp[]; pageInfo: PageInfo; }> {
+    const query = buildQueryString([
+      { name: 'page', value: params?.page, style: 'form', explode: true, allowReserved: false },
+      { name: 'page_size', value: params?.pageSize, style: 'form', explode: true, allowReserved: false },
+      { name: 'q', value: params?.q, style: 'form', explode: true, allowReserved: false },
+      { name: 'provider_code', value: params?.providerCode, style: 'form', explode: true, allowReserved: false },
+      { name: 'source_kind', value: params?.sourceKind, style: 'form', explode: true, allowReserved: false },
+      { name: 'source_id', value: params?.sourceId, style: 'form', explode: true, allowReserved: false },
+      { name: 'status', value: params?.status, style: 'form', explode: true, allowReserved: false },
+    ]);
+    return this.client.request<{ items: PaymentApp[]; pageInfo: PageInfo; }>(appendQueryString(backendApiPath(`/payments/payment_apps`), query), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'GET' as any, sdkworkUnwrapKind: 'page' });
+  }
+
+/** Payment application identity create. */
+  async create(body: CreatePaymentAppCommand, params: PaymentsPaymentAppsCreateParams, requestOptions?: ApiRequestOptions): Promise<PaymentApp> {
+    const requestHeaders = buildRequestHeaders(
+      {
+        'Idempotency-Key': { value: params.idempotencyKey, style: 'simple', explode: false },
+      },
+      {}
+    );
+    return this.client.request<PaymentApp>(backendApiPath(`/payments/payment_apps`), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'POST' as any, body, contentType: 'application/json', ...(requestHeaders !== undefined ? { headers: requestHeaders } : {}), sdkworkUnwrapKind: 'item' });
+  }
+
+/** Payment application identity update. */
+  async update(paymentAppId: string, body: UpdatePaymentAppCommand, params: PaymentsPaymentAppsUpdateParams, requestOptions?: ApiRequestOptions): Promise<PaymentApp> {
+    const requestHeaders = buildRequestHeaders(
+      {
+        'Idempotency-Key': { value: params.idempotencyKey, style: 'simple', explode: false },
+      },
+      {}
+    );
+    return this.client.request<PaymentApp>(backendApiPath(`/payments/payment_apps/${serializePathParameter(paymentAppId, { name: 'paymentAppId', style: 'simple', explode: false })}`), { ...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}), ...(requestOptions?.timeout !== undefined ? { timeout: requestOptions.timeout } : {}), method: 'PATCH' as any, body, contentType: 'application/json', ...(requestHeaders !== undefined ? { headers: requestHeaders } : {}), sdkworkUnwrapKind: 'item' });
+  }
+}
 
 export class PaymentsDevTestPaymentProductsApi {
   private client: HttpClient;
@@ -1172,6 +1328,9 @@ export class PaymentsApi {
   public readonly webhookEvents: PaymentsWebhookEventsApi;
   public readonly reconciliationRuns: PaymentsReconciliationRunsApi;
   public readonly dev: PaymentsDevApi;
+  public readonly paymentApps: PaymentsPaymentAppsApi;
+  public readonly paymentMerchants: PaymentsPaymentMerchantsApi;
+  public readonly merchantBindings: PaymentsMerchantBindingsApi;
 
   constructor(client: HttpClient) {
     this.intents = new PaymentsIntentsApi(client);
@@ -1191,6 +1350,9 @@ export class PaymentsApi {
     this.webhookEvents = new PaymentsWebhookEventsApi(client);
     this.reconciliationRuns = new PaymentsReconciliationRunsApi(client);
     this.dev = new PaymentsDevApi(client);
+    this.paymentApps = new PaymentsPaymentAppsApi(client);
+    this.paymentMerchants = new PaymentsPaymentMerchantsApi(client);
+    this.merchantBindings = new PaymentsMerchantBindingsApi(client);
   }
 
 }

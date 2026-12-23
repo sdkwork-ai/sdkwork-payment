@@ -8,6 +8,7 @@ use crate::{
     backend_payment_integration_router::backend_payment_integration_router_with_postgres_pool,
     backend_payment_intent_router_with_postgres_pool,
     backend_payment_refund_router_with_postgres_pool,
+    backend_payment_relationship_router::backend_payment_relationship_router_with_postgres_pool,
 };
 
 pub fn build_payment_backend_router(host: Arc<PaymentServiceHost>) -> Router {
@@ -24,6 +25,9 @@ pub fn build_payment_backend_router(host: Arc<PaymentServiceHost>) -> Router {
             pool.clone(),
         ))
         .merge(backend_payment_refund_router_with_postgres_pool(
+            pool.clone(),
+        ))
+        .merge(backend_payment_relationship_router_with_postgres_pool(
             pool.clone(),
         ))
         .merge(backend_payment_integration_router_with_postgres_pool(pool))

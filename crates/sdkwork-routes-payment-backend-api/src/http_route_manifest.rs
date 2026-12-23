@@ -173,6 +173,67 @@ const HTTP_ROUTES: &[HttpRoute] = &[
     )
     .with_required_permission("commerce.payments.provider_accounts.credentials.rotate")
     .with_idempotent(true),
+    // === Payment App Identity / Merchant Binding ===
+    HttpRoute::dual_token(
+        HttpMethod::Get,
+        "/backend/v3/api/payments/payment_apps",
+        "payments",
+        "paymentApps.list",
+    )
+    .with_required_permission("commerce.payments.provider_accounts.read"),
+    HttpRoute::dual_token(
+        HttpMethod::Post,
+        "/backend/v3/api/payments/payment_apps",
+        "payments",
+        "paymentApps.create",
+    )
+    .with_required_permission("commerce.payments.provider_accounts.update")
+    .with_idempotent(true),
+    HttpRoute::dual_token(
+        HttpMethod::Patch,
+        "/backend/v3/api/payments/payment_apps/{paymentAppId}",
+        "payments",
+        "paymentApps.update",
+    )
+    .with_required_permission("commerce.payments.provider_accounts.update")
+    .with_idempotent(true),
+    HttpRoute::dual_token(
+        HttpMethod::Get,
+        "/backend/v3/api/payments/payment_merchants",
+        "payments",
+        "paymentMerchants.list",
+    )
+    .with_required_permission("commerce.payments.provider_accounts.read"),
+    HttpRoute::dual_token(
+        HttpMethod::Get,
+        "/backend/v3/api/payments/merchant_bindings",
+        "payments",
+        "merchantBindings.list",
+    )
+    .with_required_permission("commerce.payments.provider_accounts.read"),
+    HttpRoute::dual_token(
+        HttpMethod::Post,
+        "/backend/v3/api/payments/merchant_bindings",
+        "payments",
+        "merchantBindings.create",
+    )
+    .with_required_permission("commerce.payments.provider_accounts.update")
+    .with_idempotent(true),
+    HttpRoute::dual_token(
+        HttpMethod::Patch,
+        "/backend/v3/api/payments/merchant_bindings/{bindingId}",
+        "payments",
+        "merchantBindings.update",
+    )
+    .with_required_permission("commerce.payments.provider_accounts.update")
+    .with_idempotent(true),
+    HttpRoute::dual_token(
+        HttpMethod::Delete,
+        "/backend/v3/api/payments/merchant_bindings/{bindingId}",
+        "payments",
+        "merchantBindings.delete",
+    )
+    .with_required_permission("commerce.payments.provider_accounts.update"),
     // === Channel ===
     HttpRoute::dual_token(
         HttpMethod::Get,

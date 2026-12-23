@@ -137,7 +137,7 @@ async fn submit_provider_refund_postgres(
             "payment attempt provider context was not found for refund submission",
         ));
     };
-    let account = match ctx.provider_account_id.as_deref() {
+    let mut account = match ctx.provider_account_id.as_deref() {
         Some(provider_account_id) => load_provider_account_for_existing_payment_postgres(
             pool,
             tenant_id,
@@ -163,6 +163,24 @@ async fn submit_provider_refund_postgres(
         }
     };
     ensure_provider_account_matches(account.as_ref(), &ctx.provider_code)?;
+    if ctx.provider_code.eq_ignore_ascii_case("wechat_pay") {
+        if let Some(record) = account.as_mut() {
+            let provider_app_id = ctx.provider_app_id.as_deref().ok_or_else(|| {
+                CommerceServiceError::conflict(
+                    "original WeChat payment has no AppID snapshot",
+                )
+            })?;
+            if !record.metadata.is_object() {
+                record.metadata = serde_json::json!({});
+            }
+            if let Some(metadata) = record.metadata.as_object_mut() {
+                metadata.insert(
+                    "appId".to_owned(),
+                    serde_json::Value::String(provider_app_id.to_owned()),
+                );
+            }
+        }
+    }
     let registry = provider_registry_for_account(
         credentials,
         account.map(|record| provider_account_binding(&record)),

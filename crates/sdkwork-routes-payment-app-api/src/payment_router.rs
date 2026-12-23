@@ -16,6 +16,7 @@ use sdkwork_payment_providers::{
     ProviderCredentialBundle,
 };
 use sdkwork_payment_repository_sqlx::{
+    apply_provider_app_id_snapshot,
     enrich_owner_order_payment_postgres, enrich_payment_record_checkout_postgres,
     load_active_provider_account_postgres, load_payment_attempt_provider_context_postgres,
     load_provider_account_for_existing_payment_postgres, provider_account_binding,
@@ -176,6 +177,10 @@ struct CreatePaymentRequest {
     payer_open_id: Option<String>,
     #[serde(rename = "paymentProvider", alias = "payment_provider")]
     payment_provider: Option<String>,
+    #[serde(rename = "paymentAppId", alias = "payment_app_id")]
+    payment_app_id: Option<String>,
+    #[serde(rename = "paymentMerchantId", alias = "payment_merchant_id")]
+    payment_merchant_id: Option<String>,
     #[serde(rename = "paymentScene", alias = "payment_scene")]
     payment_scene: Option<String>,
     #[serde(rename = "productType", alias = "product_type")]
@@ -473,7 +478,7 @@ impl PaymentRecordSource for ProviderEnrichedPostgresPaymentRecords {
             )
             .await?;
             if let Some(ctx) = provider_ctx {
-                let account = match ctx.provider_account_id.as_deref() {
+                let mut account = match ctx.provider_account_id.as_deref() {
                     Some(provider_account_id) => Some(
                         load_provider_account_for_existing_payment_postgres(
                             &pool,
@@ -499,6 +504,13 @@ impl PaymentRecordSource for ProviderEnrichedPostgresPaymentRecords {
                         .await?
                     }
                 };
+                if let Some(record) = account.as_mut() {
+                    apply_provider_app_id_snapshot(
+                        record,
+                        &ctx.provider_code,
+                        ctx.provider_app_id.as_deref(),
+                    )?;
+                }
                 let registry = provider_registry_for_account(
                     &credentials,
                     account.map(|record| provider_account_binding(&record)),
@@ -944,6 +956,9 @@ async fn create_payment(
     body: Json<CreatePaymentRequest>,
 ) -> Response {
     let ctx = request_ctx(&request_context);
+    let caller_app_id = runtime_context
+        .as_ref()
+        .map(|Extension(context)| context.app_id.clone());
     let subject = match app_runtime_subject_from_extension(runtime_context) {
         Ok(subject) => subject,
         Err(message) => return unauthorized(ctx, message),
@@ -963,6 +978,29 @@ async fn create_payment(
         .unwrap_or_else(|| "wechat_native".to_owned());
     let payment_scene = body.payment_scene.clone().or(body.product_type.clone());
     let mut payment_metadata = serde_json::json!({});
+    if let Some(caller_app_id) = caller_app_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        payment_metadata["paymentCallerAppId"] = serde_json::json!(caller_app_id);
+    }
+    if let Some(payment_app_id) = body
+        .payment_app_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        payment_metadata["paymentAppId"] = serde_json::json!(payment_app_id);
+    }
+    if let Some(payment_merchant_id) = body
+        .payment_merchant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        payment_metadata["paymentMerchantId"] = serde_json::json!(payment_merchant_id);
+    }
     if let Some(architecture) = body.app_architecture.as_deref() {
         payment_metadata["appArchitecture"] = serde_json::json!(architecture);
     }

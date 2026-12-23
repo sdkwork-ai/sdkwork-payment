@@ -5,7 +5,8 @@ use crate::payment_event::{
     PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED,
 };
 use crate::provider_account::{
-    ensure_provider_account_matches, load_active_provider_account_postgres,
+    apply_provider_app_id_snapshot, ensure_provider_account_matches,
+    load_active_provider_account_postgres,
     load_provider_account_for_existing_payment_postgres,
 };
 use crate::shared::{current_timestamp_string, store_error, string_cell};
@@ -241,7 +242,7 @@ async fn registry_for_existing_attempt_postgres(
     if context.provider_code.trim().eq_ignore_ascii_case("sandbox") {
         return Ok(deployment_registry.clone());
     }
-    let account = match context.provider_account_id.as_deref() {
+    let mut account = match context.provider_account_id.as_deref() {
         Some(account_id) => Some(
             load_provider_account_for_existing_payment_postgres(
                 pool,
@@ -268,6 +269,13 @@ async fn registry_for_existing_attempt_postgres(
         }
     };
     ensure_provider_account_matches(account.as_ref(), &context.provider_code)?;
+    if let Some(record) = account.as_mut() {
+        apply_provider_app_id_snapshot(
+            record,
+            &context.provider_code,
+            context.provider_app_id.as_deref(),
+        )?;
+    }
     Ok(match account {
         Some(account) => {
             provider_registry_for_account(credentials, Some(provider_account_binding(&account)))

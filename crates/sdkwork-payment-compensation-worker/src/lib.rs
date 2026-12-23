@@ -597,6 +597,7 @@ async fn load_refund_provider_context(
         refund.organization_id.as_deref(),
         &refund.provider_code,
         attempt.provider_account_id.as_deref(),
+        attempt.provider_app_id.as_deref(),
     )
     .await?;
     let registry = provider_registry_for_account(
@@ -793,6 +794,7 @@ async fn resolve_adapter(
         organization_id.as_deref(),
         &context.provider_code,
         context.provider_account_id.as_deref(),
+        context.provider_app_id.as_deref(),
     )
     .await?;
     let registry = provider_registry_for_account(
@@ -810,6 +812,7 @@ async fn resolve_account(
     organization_id: Option<&str>,
     provider_code: &str,
     provider_account_id: Option<&str>,
+    provider_app_id: Option<&str>,
 ) -> Result<Option<PaymentProviderAccountRecord>, ReconcileError> {
     let Some(provider_account_id) = provider_account_id
         .map(str::trim)
@@ -829,7 +832,13 @@ async fn resolve_account(
         provider_account_id,
     )
     .await?;
-    if let Some(account) = account {
+    if let Some(mut account) = account {
+        sdkwork_payment_repository_sqlx::apply_provider_app_id_snapshot(
+            &mut account,
+            provider_code,
+            provider_app_id,
+        )
+        .map_err(ReconcileError::Failed)?;
         return Ok(Some(account));
     }
     Err(ReconcileError::ProviderUnavailable(format!(
@@ -869,6 +878,7 @@ mod tests {
             channel_id: None,
             provider_transaction_id: Some("pi_1".to_owned()),
             provider_account_id: None,
+            provider_app_id: None,
             amount: "8888".to_owned(),
             currency_code: Some("USD".to_owned()),
         };

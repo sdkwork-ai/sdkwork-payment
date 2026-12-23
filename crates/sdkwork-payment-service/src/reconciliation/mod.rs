@@ -98,6 +98,11 @@ pub struct ReconciliationAttempt {
     /// Smallest-unit amount, exactly as stored by the payment attempt.
     pub amount_minor: i64,
     pub currency_code: String,
+    /// Credential account used by this attempt, when recorded.
+    pub provider_account_id: Option<String>,
+    /// AppID snapshot used for this attempt. Reconciliation must not use the
+    /// merchant's current/default AppID when the attempt recorded one.
+    pub provider_app_id: Option<String>,
 }
 
 impl ReconciliationAttempt {
@@ -580,6 +585,8 @@ mod tests {
                     status: "succeeded".to_owned(),
                     amount_minor: 1_000,
                     currency_code: "USD".to_owned(),
+                    provider_account_id: None,
+                    provider_app_id: None,
                 })
                 .collect();
             // Mirror the SQL keyset scan: a full page means "another page may
@@ -663,6 +670,8 @@ mod tests {
             status: status.to_owned(),
             amount_minor,
             currency_code: currency.to_owned(),
+            provider_account_id: None,
+            provider_app_id: None,
         }
     }
 

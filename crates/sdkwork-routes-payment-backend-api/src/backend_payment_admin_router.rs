@@ -29,7 +29,8 @@ use sdkwork_payment_providers::{
 };
 use sdkwork_payment_repository_sqlx::WEBHOOK_STORED_REPLAY_MAX_RETRIES;
 use sdkwork_payment_repository_sqlx::{
-    claim_reconciliation_run_postgres, fail_reconciliation_run_postgres,
+    apply_provider_app_id_snapshot, claim_reconciliation_run_postgres,
+    fail_reconciliation_run_postgres,
     finalize_reconciliation_run_postgres, list_reconciliation_mismatches_postgres,
     load_provider_account_for_existing_payment_postgres, load_reconciliation_run_postgres,
     provider_account_binding, ClaimedReconciliationRun, PostgresReconciliationAttemptSource,
@@ -2767,7 +2768,13 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 account.map(|record| provider_account_binding(&record)),
             );
             let source = PostgresReconciliationAttemptSource::new(self.pool.clone(), &claimed);
-            let probe = ProviderPaymentReconciliationProbe { registry };
+            let probe = ProviderPaymentReconciliationProbe {
+                registry,
+                pool: self.pool.clone(),
+                credentials: self.credentials.clone(),
+                tenant_id: claimed.tenant_id.clone(),
+                organization_id: claimed.organization_id.clone(),
+            };
             let execution =
                 execute_reconciliation(&source, &probe, ReconciliationLimits::default()).await;
             let status = execution.status();
@@ -2846,6 +2853,10 @@ impl PostgresBackendPaymentAdminStore {
 /// account credentials are merged into the registry before the call.
 struct ProviderPaymentReconciliationProbe {
     registry: PaymentProviderRegistry,
+    pool: PgPool,
+    credentials: ProviderCredentialBundle,
+    tenant_id: String,
+    organization_id: Option<String>,
 }
 
 impl ReconciliationProviderPort for ProviderPaymentReconciliationProbe {
@@ -2863,8 +2874,44 @@ impl ReconciliationProviderPort for ProviderPaymentReconciliationProbe {
                     "provider has no remote settlement state to reconcile",
                 ));
             }
-            let query = query_provider_payment_intent(
-                &self.registry,
+           let mut registry = self.registry.clone();
+           if provider_code == "wechat_pay" {
+               if let Some(provider_app_id) = attempt.provider_app_id.as_deref() {
+                   if let Some(provider_account_id) = attempt.provider_account_id.as_deref() {
+                       let account = load_provider_account_for_existing_payment_postgres(
+                           &self.pool,
+                           &self.tenant_id,
+                           self.organization_id.as_deref(),
+                           provider_account_id,
+                       )
+                       .await
+                       .map_err(|error| ReconciliationError::new(error.message().to_string()))?;
+                       match account {
+                           Some(mut record) => {
+                               apply_provider_app_id_snapshot(
+                                   &mut record,
+                                   &provider_code,
+                                   Some(provider_app_id),
+                               )
+                               .map_err(|error| {
+                                   ReconciliationError::new(error.message().to_string())
+                               })?;
+                               registry = provider_registry_for_account(
+                                   &self.credentials,
+                                   Some(provider_account_binding(&record)),
+                               );
+                           }
+                           None => {
+                               return Err(ReconciliationError::new(
+                                   "payment attempt provider account is unavailable",
+                               ));
+                           }
+                       }
+                   }
+               }
+           }
+           let query = query_provider_payment_intent(
+               &registry,
                 &attempt.provider_code,
                 &attempt.out_trade_no,
                 attempt.provider_transaction_id.as_deref(),

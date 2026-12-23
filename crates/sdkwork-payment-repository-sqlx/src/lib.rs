@@ -12,6 +12,7 @@ mod owner_order_payment_port;
 mod owner_order_provider_close;
 mod owner_payment_params;
 pub mod payment_attempt_context;
+pub mod payment_app_binding;
 mod payment_channel;
 pub mod payment_domain_setting;
 pub mod payment_event;
@@ -119,11 +120,16 @@ pub use postgres_webhook_ingestion::{
     IngestProviderWebhookOutcome,
 };
 pub use provider_account::{
-    ensure_provider_account_matches, list_active_provider_accounts_postgres,
+    apply_provider_app_id_snapshot, ensure_provider_account_matches,
+    list_active_provider_accounts_postgres,
     load_active_provider_account_by_id_postgres,
     load_active_provider_account_by_merchant_id_postgres,
     load_active_provider_account_for_channel_postgres, load_active_provider_account_postgres,
     load_provider_account_for_existing_payment_postgres, PaymentProviderAccountRecord,
+};
+pub use payment_app_binding::{
+    resolve_payment_app_binding_postgres, resolve_webhook_verification_app_id_postgres,
+    ResolvedPaymentAppBinding,
 };
 pub use provider_credential::{
     ensure_development_provider_credentials_postgres, load_provider_credentials_postgres,

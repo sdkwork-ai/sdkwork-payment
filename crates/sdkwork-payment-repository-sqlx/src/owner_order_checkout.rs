@@ -38,6 +38,9 @@ pub fn provider_account_binding(record: &PaymentProviderAccountRecord) -> Provid
     }
 }
 use crate::cashier_token::{cashier_url_for_token, CashierTokenSubject};
+use crate::payment_app_binding::{
+    resolve_payment_app_binding_postgres, ResolvedPaymentAppBinding,
+};
 use crate::owner_payment_params::owner_order_payment_params;
 use crate::payment_attempt_context::{
     load_payment_attempt_provider_context_postgres, persist_attempt_enrichment_postgres,
@@ -282,9 +285,23 @@ async fn enrich_owner_order_payment_postgres_locked(
     )
     .await?;
     let provider_code = attempt_context.provider_code.clone();
-    let account =
-        provider_account_for_attempt_postgres(pool, &context, &attempt_context, &provider_code)
-            .await?;
+    let (account, resolved_app_binding) = provider_account_for_attempt_postgres(
+        pool,
+        &context,
+        &attempt_context,
+        &provider_code,
+        &outcome.payment_method,
+    )
+    .await?;
+    if let Some(binding) = resolved_app_binding.as_ref() {
+        persist_attempt_payment_app_snapshot_postgres(
+            pool,
+            &attempt_context,
+            binding,
+            account.as_ref().map(|record| record.id.as_str()),
+        )
+        .await?;
+    }
     // Resolve the configured default notify domain (exact org -> platform
     // '0' -> env fallback inside provider_checkout_context) so the notify URL
     // passed to the PSP is built from the payment center configuration.
@@ -598,7 +615,9 @@ async fn provider_account_for_attempt_postgres(
     context: &OwnerOrderPaymentEnrichmentContext<'_>,
     attempt: &crate::payment_attempt_context::PaymentAttemptProviderContext,
     provider_code: &str,
-) -> Result<Option<PaymentProviderAccountRecord>, CommerceServiceError> {
+    product_code: &str,
+) -> Result<(Option<PaymentProviderAccountRecord>, Option<ResolvedPaymentAppBinding>), CommerceServiceError>
+{
     let account = if let Some(provider_account_id) = attempt.provider_account_id.as_deref() {
         load_provider_account_for_existing_payment_postgres(
             pool,
@@ -632,7 +651,74 @@ async fn provider_account_for_attempt_postgres(
         .await?
     };
     ensure_provider_account_matches(account.as_ref(), provider_code)?;
-    Ok(account)
+    if !provider_code.eq_ignore_ascii_case("wechat_pay") {
+        return Ok((account, None));
+    }
+    let Some(account) = account else {
+        return Ok((None, None));
+    };
+    let metadata_text = |key: &str| {
+        attempt
+            .payment_metadata
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let binding = resolve_payment_app_binding_postgres(
+        pool,
+        context.tenant_id,
+        context.organization_id,
+        &account.id,
+        product_code,
+        metadata_text("paymentAppId").or_else(|| metadata_text("payment_app_id")),
+        metadata_text("paymentMerchantId").or_else(|| metadata_text("payment_merchant_id")),
+        metadata_text("paymentCallerAppId"),
+    )
+    .await?
+    .ok_or_else(|| {
+        CommerceServiceError::validation(
+            "WeChat Pay requires an active confirmed payment-app-to-merchant association for the selected payment product",
+        )
+    })?;
+    let mut account = account;
+    if !account.metadata.is_object() {
+        account.metadata = serde_json::json!({});
+    }
+    if let Some(metadata) = account.metadata.as_object_mut() {
+        metadata.insert(
+            "appId".to_owned(),
+            serde_json::Value::String(binding.provider_app_id.clone()),
+        );
+    }
+    Ok((Some(account), Some(binding)))
+}
+
+async fn persist_attempt_payment_app_snapshot_postgres(
+    pool: &PgPool,
+    attempt: &crate::payment_attempt_context::PaymentAttemptProviderContext,
+    binding: &ResolvedPaymentAppBinding,
+    provider_account_id: Option<&str>,
+) -> Result<(), CommerceServiceError> {
+    sqlx::query(
+        "UPDATE commerce_payment_attempt \
+         SET app_identity_id = $2, provider_app_id = $3, merchant_id = $4, \
+             payment_product = $5, provider_account_id = COALESCE($6, provider_account_id) \
+         WHERE id = $1 AND tenant_id = $7 AND deleted_at IS NULL",
+    )
+    .bind(&attempt.attempt_id)
+    .bind(&binding.app_identity_id)
+    .bind(&binding.provider_app_id)
+    .bind(&binding.merchant_id)
+    .bind(&binding.product_code)
+    .bind(provider_account_id)
+    .bind(&attempt.tenant_id)
+    .execute(pool)
+    .await
+    .map_err(|error| {
+        crate::shared::store_error("failed to persist payment app binding snapshot", error)
+    })?;
+    Ok(())
 }
 fn checkout_lock_key(context: &OwnerOrderPaymentEnrichmentContext<'_>) -> String {
     checkout_lock_key_from_parts(context.tenant_id, context.organization_id, context.order_id)

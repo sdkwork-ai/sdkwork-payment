@@ -47,6 +47,7 @@ pub struct ClaimedPaymentAttempt {
     pub channel_id: Option<String>,
     pub provider_transaction_id: Option<String>,
     pub provider_account_id: Option<String>,
+    pub provider_app_id: Option<String>,
     pub amount: String,
     pub currency_code: String,
 }
@@ -176,7 +177,8 @@ pub async fn claim_due_payment_attempts_postgres(
         SELECT pa.id, pa.tenant_id, pa.organization_id, pa.owner_user_id,
                pa.order_id, pa.payment_intent_id, pa.provider_code, pa.out_trade_no,
                pa.channel_id, pa.provider_transaction_id,
-               COALESCE(NULLIF(pa.callback_payload->>'providerAccountId', ''), NULL) AS provider_account_id,
+               COALESCE(NULLIF(pa.callback_payload->>'providerAccountId', ''), pa.provider_account_id) AS provider_account_id,
+               pa.provider_app_id,
                CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount, pa.currency_code
         FROM commerce_payment_attempt pa
         WHERE pa.tenant_id = CAST($1 AS TEXT)
@@ -212,6 +214,7 @@ pub async fn claim_due_payment_attempts_postgres(
             channel_id: optional_string_cell(row, "channel_id"),
             provider_transaction_id: optional_string_cell(row, "provider_transaction_id"),
             provider_account_id: optional_string_cell(row, "provider_account_id"),
+            provider_app_id: optional_string_cell(row, "provider_app_id"),
             amount: string_cell(row, "amount"),
             currency_code: string_cell(row, "currency_code"),
         })
@@ -296,7 +299,8 @@ pub async fn claim_succeeded_unsettled_payment_attempts_postgres(
         SELECT pa.id, pa.tenant_id, pa.organization_id, pa.owner_user_id,
                pa.order_id, pa.payment_intent_id, pa.provider_code, pa.out_trade_no,
                pa.channel_id, pa.provider_transaction_id,
-               COALESCE(NULLIF(pa.callback_payload->>'providerAccountId', ''), NULL) AS provider_account_id,
+               COALESCE(NULLIF(pa.callback_payload->>'providerAccountId', ''), pa.provider_account_id) AS provider_account_id,
+               pa.provider_app_id,
                CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount, pa.currency_code
         FROM commerce_payment_attempt pa
         JOIN commerce_order o
@@ -336,6 +340,7 @@ pub async fn claim_succeeded_unsettled_payment_attempts_postgres(
             channel_id: optional_string_cell(row, "channel_id"),
             provider_transaction_id: optional_string_cell(row, "provider_transaction_id"),
             provider_account_id: optional_string_cell(row, "provider_account_id"),
+            provider_app_id: optional_string_cell(row, "provider_app_id"),
             amount: string_cell(row, "amount"),
             currency_code: string_cell(row, "currency_code"),
         })
@@ -378,7 +383,8 @@ pub async fn claim_paid_unfulfilled_membership_attempts_postgres(
         SELECT pa.id, pa.tenant_id, pa.organization_id, pa.owner_user_id,
                pa.order_id, pa.payment_intent_id, pa.provider_code, pa.out_trade_no,
                pa.channel_id, pa.provider_transaction_id,
-               COALESCE(NULLIF(pa.callback_payload->>'providerAccountId', ''), NULL) AS provider_account_id,
+               COALESCE(NULLIF(pa.callback_payload->>'providerAccountId', ''), pa.provider_account_id) AS provider_account_id,
+               pa.provider_app_id,
                CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount, pa.currency_code
         FROM commerce_payment_attempt pa
         JOIN commerce_order o
@@ -426,6 +432,7 @@ pub async fn claim_paid_unfulfilled_membership_attempts_postgres(
             channel_id: optional_string_cell(row, "channel_id"),
             provider_transaction_id: optional_string_cell(row, "provider_transaction_id"),
             provider_account_id: optional_string_cell(row, "provider_account_id"),
+            provider_app_id: optional_string_cell(row, "provider_app_id"),
             amount: string_cell(row, "amount"),
             currency_code: string_cell(row, "currency_code"),
         })
@@ -669,7 +676,8 @@ pub async fn load_claim_attempt_provider_context_postgres(
         r#"
         SELECT pa.id, pa.tenant_id, pa.organization_id, pa.provider_code, pa.out_trade_no,
                pa.channel_id, pa.provider_transaction_id,
-               COALESCE(NULLIF(pa.callback_payload->>'providerAccountId', ''), NULL) AS provider_account_id,
+               COALESCE(NULLIF(pa.callback_payload->>'providerAccountId', ''), pa.provider_account_id) AS provider_account_id,
+               pa.provider_app_id,
                CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount,
                pa.currency_code, pa.callback_payload
         FROM commerce_payment_attempt pa
@@ -702,6 +710,7 @@ pub async fn load_claim_attempt_provider_context_postgres(
         channel_id: optional_string_cell(&row, "channel_id"),
         provider_transaction_id,
         provider_account_id: optional_string_cell(&row, "provider_account_id"),
+        provider_app_id: optional_string_cell(&row, "provider_app_id"),
         amount: string_cell(&row, "amount"),
         currency_code: row.try_get("currency_code").ok(),
     }))
@@ -719,6 +728,7 @@ pub struct ClaimAttemptProviderContext {
     pub channel_id: Option<String>,
     pub provider_transaction_id: Option<String>,
     pub provider_account_id: Option<String>,
+    pub provider_app_id: Option<String>,
     pub amount: String,
     pub currency_code: Option<String>,
 }

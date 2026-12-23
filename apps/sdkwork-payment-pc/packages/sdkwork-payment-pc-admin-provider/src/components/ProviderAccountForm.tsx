@@ -311,7 +311,7 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
     delete metadata.platformCertificateSerialNo;
     delete metadata.notifyUrl;
     delete metadata.returnUrl;
-    if (state.metadataAppId) {
+    if (state.providerCode === "alipay" && state.metadataAppId) {
       metadata.appId = state.metadataAppId;
     }
     if (state.metadataMerchantSerialNo) {
@@ -488,7 +488,7 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
     Boolean(state.merchantId.trim()) &&
     (state.accountMode !== "partner" || Boolean(state.partnerProviderAccountId.trim())) &&
     (!showProviderMetadataFields ||
-      (Boolean(state.metadataAppId.trim()) &&
+      ((!showAlipayFields || Boolean(state.metadataAppId.trim())) &&
         (!showWeChatFields ||
           (Boolean(state.metadataMerchantSerialNo.trim()) &&
             (state.metadataSignVerifyMode === "platform_certificate"
@@ -754,14 +754,16 @@ export function ProviderAccountForm(props: ProviderAccountFormProps) {
             {t("Provider Metadata")}
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <AdminFieldLabel label="App ID" htmlFor="provider-metadata-app-id">
-              <Input
-                id="provider-metadata-app-id"
-                value={state.metadataAppId}
-                onChange={(event) => update("metadataAppId", event.target.value)}
-                placeholder={showAlipayFields ? "Alipay open platform app id" : "WeChat mini program app id"}
-              />
-            </AdminFieldLabel>
+            {showAlipayFields ? (
+              <AdminFieldLabel label="Alipay App ID" htmlFor="provider-metadata-app-id">
+                <Input
+                  id="provider-metadata-app-id"
+                  value={state.metadataAppId}
+                  onChange={(event) => update("metadataAppId", event.target.value)}
+                  placeholder="Alipay open platform app id"
+                />
+              </AdminFieldLabel>
+            ) : null}
             {showAlipayFields ? (
               <AdminFieldLabel label="Sign Type" htmlFor="provider-metadata-sign-type">
                 <Select

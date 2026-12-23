@@ -340,7 +340,7 @@ pub async fn load_reconciliation_attempt_page_postgres(
         SELECT pa.id, pa.payment_intent_id, pa.provider_code, pa.provider_transaction_id,
                COALESCE(pa.out_trade_no, '') AS out_trade_no, pa.status,
                CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount_minor,
-               pa.currency_code
+               pa.currency_code, pa.provider_account_id, pa.provider_app_id
         FROM commerce_payment_attempt pa
         WHERE pa.tenant_id = CAST($1 AS TEXT)
           AND (pa.organization_id = CAST($2 AS TEXT) OR (pa.organization_id = '0' AND $2::text IS NULL))
@@ -618,6 +618,8 @@ fn map_attempt(row: &sqlx::postgres::PgRow) -> Result<ReconciliationAttempt, Com
         status: string_cell(row, "status"),
         amount_minor,
         currency_code: string_cell(row, "currency_code"),
+        provider_account_id: optional_string_cell(row, "provider_account_id"),
+        provider_app_id: optional_string_cell(row, "provider_app_id"),
     })
 }
 

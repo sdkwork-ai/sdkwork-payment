@@ -1366,6 +1366,14 @@
           "paymentProvider": {
             "type": "string"
           },
+          "paymentAppId": {
+            "type": "string",
+            "description": "Payment-domain application identity for this checkout. Required when a credential account has multiple confirmed AppID associations for the selected product."
+          },
+          "paymentMerchantId": {
+            "type": "string",
+            "description": "Optional receiving merchant target. Must be an active confirmed binding of paymentAppId; the server still derives the provider account from that merchant."
+          },
           "paymentScene": {
             "type": "string"
           },

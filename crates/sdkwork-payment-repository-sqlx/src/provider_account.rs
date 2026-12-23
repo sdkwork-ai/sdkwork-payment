@@ -55,6 +55,37 @@ pub fn ensure_provider_account_matches(
     }
     Ok(())
 }
+
+/// Applies the payment-time AppID snapshot to a provider credential record.
+///
+/// The AppID is routing context, not a credential-account setting. Callers
+/// that act on an existing attempt (close, query, refund) must take it from the
+/// attempt snapshot so a later association change cannot alter the result.
+pub fn apply_provider_app_id_snapshot(
+    record: &mut PaymentProviderAccountRecord,
+    provider_code: &str,
+    provider_app_id: Option<&str>,
+) -> Result<(), CommerceServiceError> {
+    if !provider_code.eq_ignore_ascii_case("wechat_pay") {
+        return Ok(());
+    }
+    let provider_app_id = provider_app_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            CommerceServiceError::conflict("original WeChat payment has no AppID snapshot")
+        })?;
+    if !record.metadata.is_object() {
+        record.metadata = serde_json::json!({});
+    }
+    if let Some(metadata) = record.metadata.as_object_mut() {
+        metadata.insert(
+            "appId".to_owned(),
+            serde_json::Value::String(provider_app_id.to_owned()),
+        );
+    }
+    Ok(())
+}
 fn metadata_from_jsonb(raw: Result<Value, sqlx::Error>) -> Value {
     raw.unwrap_or(Value::Object(Default::default()))
 }

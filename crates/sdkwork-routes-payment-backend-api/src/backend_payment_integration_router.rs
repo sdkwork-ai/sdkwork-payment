@@ -595,14 +595,6 @@ fn provider_account_readiness_issues(
         "wechat_pay" => {
             if account
                 .metadata
-                .get("appId")
-                .and_then(Value::as_str)
-                .is_none_or(|value| value.trim().is_empty())
-            {
-                issues.push("metadata.appId is required for WeChat Pay".to_owned());
-            }
-            if account
-                .metadata
                 .get("merchantSerialNo")
                 .and_then(Value::as_str)
                 .is_none_or(|value| value.trim().is_empty())
@@ -2732,7 +2724,7 @@ async fn submit_test_payment_refund(
             "payment attempt provider context was not found for refund submission",
         ));
     };
-    let account = match context.provider_account_id.as_deref() {
+    let mut account = match context.provider_account_id.as_deref() {
         Some(provider_account_id) => sdkwork_payment_repository_sqlx::
             load_provider_account_for_existing_payment_postgres(
                 pool,
@@ -2757,6 +2749,24 @@ async fn submit_test_payment_refund(
             .await?
         }
     };
+    if context.provider_code.eq_ignore_ascii_case("wechat_pay") {
+        if let Some(record) = account.as_mut() {
+            let provider_app_id = context.provider_app_id.as_deref().ok_or_else(|| {
+                sdkwork_contract_service::CommerceServiceError::conflict(
+                    "original WeChat payment has no AppID snapshot",
+                )
+            })?;
+            if !record.metadata.is_object() {
+                record.metadata = serde_json::json!({});
+            }
+            if let Some(metadata) = record.metadata.as_object_mut() {
+                metadata.insert(
+                    "appId".to_owned(),
+                    serde_json::Value::String(provider_app_id.to_owned()),
+                );
+            }
+        }
+    }
     let credentials = EnvPaymentCredentialResolver::load();
     let registry = provider_registry_for_account(
         &credentials,
