@@ -718,52 +718,99 @@ async fn load_payment_method_for_intent(
     tx: &mut Transaction<'_, Postgres>,
     command: &CreateOwnerPaymentIntentCommand,
 ) -> Result<ResolvedPaymentMethod, CommerceServiceError> {
+    let organization_scope = command
+        .organization_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("0");
     let row = sqlx::query(
         r#"
-        SELECT method_key, provider_code
-        FROM commerce_payment_method
-        WHERE method_key = $1
-          AND status = 'active'
-          AND (
-                NOT EXISTS (
-                    SELECT 1
-                    FROM commerce_payment_channel c0
-                    WHERE c0.tenant_id = commerce_payment_method.tenant_id
-                      AND (c0.method_id = commerce_payment_method.id
-                           OR (c0.method_id IS NULL AND c0.provider_code = commerce_payment_method.provider_code))
-                      AND c0.deleted_at IS NULL
-                )
-                OR EXISTS (
-                    SELECT 1
-                    FROM commerce_payment_channel c
-                    LEFT JOIN commerce_payment_provider_account a
-                      ON a.id = c.provider_account_id AND a.deleted_at IS NULL
-                    WHERE c.tenant_id = commerce_payment_method.tenant_id
-                      AND (c.method_id = commerce_payment_method.id
-                           OR (c.method_id IS NULL AND c.provider_code = commerce_payment_method.provider_code))
-                      AND c.status = 'active'
-                      AND c.deleted_at IS NULL
-                      AND (c.provider_account_id IS NULL OR (
-                          a.status = 'active'
-                          AND LOWER(a.provider_code) = LOWER(commerce_payment_method.provider_code)
-                          AND a.tenant_id = commerce_payment_method.tenant_id
-                          AND (a.organization_id = commerce_payment_method.organization_id)
-                      ))
-                )
-          )
-          AND (
-                (tenant_id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT))
-             OR (tenant_id = CAST($4 AS TEXT) AND organization_id = '0')
-          )
-        ORDER BY CASE WHEN tenant_id = CAST($5 AS TEXT) THEN 0 ELSE 1 END, sort_order ASC
+        WITH scoped_methods AS (
+            SELECT m.*,
+                   CASE
+                       WHEN m.organization_id = CAST($3 AS TEXT) THEN 0
+                       WHEN m.organization_id = '0' THEN 1
+                       ELSE 2
+                   END AS scope_rank
+            FROM commerce_payment_method m
+            WHERE m.method_key = $1
+              AND m.status = 'active'
+              AND m.tenant_id = CAST($2 AS TEXT)
+              AND (
+                    m.organization_id = CAST($3 AS TEXT)
+                    OR (m.organization_id = '0' AND CAST($3 AS TEXT) <> '0')
+                  )
+              AND m.deleted_at IS NULL
+        ),
+        selected_method AS (
+            SELECT *
+            FROM scoped_methods
+            ORDER BY scope_rank ASC, sort_order ASC, id ASC
+            LIMIT 1
+        )
+        SELECT m.method_key, m.provider_code
+        FROM selected_method m
+        WHERE NOT EXISTS (
+                SELECT 1
+                FROM commerce_payment_channel c0
+                WHERE c0.tenant_id = m.tenant_id
+                  AND (
+                        c0.method_id = m.id
+                        OR (c0.method_id IS NULL AND c0.provider_code = m.provider_code)
+                      )
+                  AND (
+                        c0.organization_id = CAST($3 AS TEXT)
+                        OR (c0.organization_id = '0' AND CAST($3 AS TEXT) <> '0')
+                      )
+                  AND c0.deleted_at IS NULL
+              )
+           OR EXISTS (
+                SELECT 1
+                FROM commerce_payment_channel c
+                LEFT JOIN commerce_payment_provider_account a
+                  ON a.id = c.provider_account_id AND a.deleted_at IS NULL
+                WHERE c.tenant_id = m.tenant_id
+                  AND (
+                        c.method_id = m.id
+                        OR (c.method_id IS NULL AND c.provider_code = m.provider_code)
+                      )
+                  AND c.organization_id = CASE
+                        WHEN CAST($3 AS TEXT) <> '0' AND EXISTS (
+                            SELECT 1
+                            FROM commerce_payment_channel cx
+                            WHERE cx.tenant_id = m.tenant_id
+                              AND cx.organization_id = CAST($3 AS TEXT)
+                              AND (
+                                    cx.method_id = m.id
+                                    OR (cx.method_id IS NULL AND cx.provider_code = m.provider_code)
+                                  )
+                              AND cx.status = 'active'
+                              AND cx.deleted_at IS NULL
+                        ) THEN CAST($3 AS TEXT)
+                        ELSE '0'
+                      END
+                  AND c.status = 'active'
+                  AND c.deleted_at IS NULL
+                  AND (
+                        c.provider_account_id IS NULL
+                        OR (
+                            a.status = 'active'
+                            AND LOWER(a.provider_code) = LOWER(m.provider_code)
+                            AND a.tenant_id = m.tenant_id
+                            AND (
+                                a.organization_id = c.organization_id
+                                OR (a.organization_id = '0' AND c.organization_id <> '0')
+                              )
+                        )
+                      )
+              )
         LIMIT 1
        "#,
     )
     .bind(&command.payment_method)
     .bind(&command.tenant_id)
-    .bind(command.organization_id.as_deref())
-    .bind(&command.tenant_id)
-    .bind(&command.tenant_id)
+    .bind(organization_scope)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| store_error("failed to load payment method for intent", error))?;
