@@ -204,6 +204,7 @@ async fn close_attempts_postgres(
         let Some(context) = load_payment_attempt_provider_context_postgres(
             pool,
             tenant_id,
+            organization_id,
             owner_user_id,
             &attempt.attempt_id,
         )

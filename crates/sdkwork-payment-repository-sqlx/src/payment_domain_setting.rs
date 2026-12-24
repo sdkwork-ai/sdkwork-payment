@@ -228,6 +228,8 @@ pub async fn upsert_payment_domain_setting_postgres(
             version = commerce_payment_domain_setting.version + 1,
             updated_at = CURRENT_TIMESTAMP,
             deleted_at = NULL
+        WHERE commerce_payment_domain_setting.tenant_id = EXCLUDED.tenant_id
+          AND commerce_payment_domain_setting.organization_id = EXCLUDED.organization_id
         RETURNING id, tenant_id, organization_id, h5_protocol, h5_hostname, h5_port, h5_status
         "#,
     )

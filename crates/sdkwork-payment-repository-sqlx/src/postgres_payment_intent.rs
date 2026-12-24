@@ -239,6 +239,8 @@ impl PostgresCommercePaymentIntentStore {
             &command.owner_user_id,
             &command.payment_intent_id,
         )?;
+        let organization_scope = organization_scope_bind(&command.organization_id);
+        let organization_scope = organization_scope.as_deref().unwrap_or("0");
         let mut tx = self.pool().begin().await.map_err(|error| {
             store_error("failed to begin payment intent cancel transaction", error)
         })?;
@@ -287,6 +289,7 @@ impl PostgresCommercePaymentIntentStore {
             WHERE tenant_id = CAST($3 AS TEXT)
               AND owner_user_id = CAST($4 AS TEXT)
               AND id = CAST($5 AS TEXT)
+              AND organization_id = CAST($6 AS TEXT)
               AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
            "#,
         )
@@ -295,6 +298,7 @@ impl PostgresCommercePaymentIntentStore {
         .bind(&command.tenant_id)
         .bind(&command.owner_user_id)
         .bind(&command.payment_intent_id)
+        .bind(organization_scope)
         .execute(&mut *tx)
         .await
         .map_err(|error| store_error("failed to cancel payment intent", error))?;
@@ -314,6 +318,7 @@ impl PostgresCommercePaymentIntentStore {
             WHERE tenant_id = CAST($1 AS TEXT)
               AND owner_user_id = CAST($2 AS TEXT)
               AND payment_intent_id = CAST($3 AS TEXT)
+              AND organization_id = CAST($4 AS TEXT)
               AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
             ORDER BY id
             FOR UPDATE
@@ -322,6 +327,7 @@ impl PostgresCommercePaymentIntentStore {
         .bind(&command.tenant_id)
         .bind(&command.owner_user_id)
         .bind(&command.payment_intent_id)
+        .bind(organization_scope)
         .fetch_all(&mut *tx)
         .await
         .map_err(|error| store_error("failed to lock payment attempts for cancel", error))?;
@@ -332,6 +338,7 @@ impl PostgresCommercePaymentIntentStore {
             WHERE tenant_id = CAST($3 AS TEXT)
               AND owner_user_id = CAST($4 AS TEXT)
               AND payment_intent_id = CAST($5 AS TEXT)
+              AND organization_id = CAST($6 AS TEXT)
               AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
            "#,
         )
@@ -340,6 +347,7 @@ impl PostgresCommercePaymentIntentStore {
         .bind(&command.tenant_id)
         .bind(&command.owner_user_id)
         .bind(&command.payment_intent_id)
+        .bind(organization_scope)
         .execute(&mut *tx)
         .await
         .map_err(|error| store_error("failed to cancel payment attempts", error))?;
@@ -441,6 +449,8 @@ impl PostgresCommercePaymentIntentStore {
             &command.owner_user_id,
             &command.payment_intent_id,
         )?;
+        let organization_scope = organization_scope_bind(&command.organization_id);
+        let organization_scope = organization_scope.as_deref().unwrap_or("0");
         let Some(intent) = self.retrieve_owner_payment_intent(intent_query).await? else {
             return Err(CommerceServiceError::not_found(
                 "payment intent was not found",
@@ -553,12 +563,14 @@ impl PostgresCommercePaymentIntentStore {
                 WHERE tenant_id = CAST($1 AS TEXT)
                   AND owner_user_id = CAST($2 AS TEXT)
                   AND id = CAST($3 AS TEXT)
+                  AND organization_id = CAST($4 AS TEXT)
                 LIMIT 1
                "#,
             )
             .bind(&command.tenant_id)
             .bind(&command.owner_user_id)
             .bind(&attempt_id)
+            .bind(organization_scope)
             .fetch_optional(&mut *tx)
             .await
             .map_err(|error| store_error("failed to load payment attempt idempotency replay", error))?;
@@ -607,6 +619,7 @@ impl PostgresCommercePaymentIntentStore {
             WHERE tenant_id = CAST($3 AS TEXT)
               AND owner_user_id = CAST($4 AS TEXT)
               AND id = CAST($5 AS TEXT)
+              AND organization_id = CAST($6 AS TEXT)
               AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
            "#,
         )
@@ -615,6 +628,7 @@ impl PostgresCommercePaymentIntentStore {
         .bind(&command.tenant_id)
         .bind(&command.owner_user_id)
         .bind(&command.payment_intent_id)
+        .bind(organization_scope)
         .execute(&mut *tx)
         .await
         .map_err(|error| store_error("failed to update payment intent status", error))?;

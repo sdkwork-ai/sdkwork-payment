@@ -51,6 +51,24 @@ impl PaymentProviderRegistry {
         registry
     }
 
+    /// Builds a registry from explicit adapters for tests and embeddings that
+    /// own their provider transport. Production provider adapters continuing to
+    /// be built from credentials is unchanged.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_adapters(
+        adapters: impl IntoIterator<Item = Arc<dyn PaymentProviderAdapter>>,
+    ) -> Self {
+        let mut registry = Self {
+            adapters: HashMap::new(),
+            notify_urls: HashMap::new(),
+        };
+        for adapter in adapters {
+            let provider_code = adapter.capabilities().provider_code.to_owned();
+            registry.adapters.insert(provider_code, adapter);
+        }
+        registry
+    }
+
     pub fn resolve(&self, provider_code: &str) -> Option<Arc<dyn PaymentProviderAdapter>> {
         self.adapters
             .get(&crate::adapter::normalize_provider_code(provider_code))
@@ -278,6 +296,10 @@ pub fn provider_registry_for_account(
     base_bundle: &ProviderCredentialBundle,
     account: Option<ProviderAccountBinding>,
 ) -> PaymentProviderRegistry {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(registry) = &base_bundle.test_support_registry {
+        return registry.clone();
+    }
     match account {
         Some(account) => PaymentProviderRegistry::from_credentials(
             base_bundle.clone().with_provider_account(&account),
@@ -374,6 +396,7 @@ mod tests {
             paypal: None,
             adyen: None,
             webhook_base_url: None,
+            test_support_registry: None,
         };
         std::env::set_var("SDKWORK_ENVIRONMENT", "prod");
         let registry = PaymentProviderRegistry::from_credentials(bundle.clone());
@@ -403,6 +426,7 @@ mod tests {
             paypal: None,
             adyen: None,
             webhook_base_url: None,
+            test_support_registry: None,
         };
         std::env::set_var("SDKWORK_PAYMENT_SANDBOX_WEBHOOK_ENABLED", "1");
         let registry = PaymentProviderRegistry::from_credentials(bundle);

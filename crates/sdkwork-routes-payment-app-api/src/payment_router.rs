@@ -473,6 +473,7 @@ impl PaymentRecordSource for ProviderEnrichedPostgresPaymentRecords {
             let provider_ctx = load_payment_attempt_provider_context_postgres(
                 &pool,
                 &tenant_id,
+                organization_id.as_deref(),
                 &command.owner_user_id,
                 &command.payment_id,
             )

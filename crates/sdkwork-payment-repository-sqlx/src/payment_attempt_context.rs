@@ -68,6 +68,7 @@ fn provider_enrichment_patch(payment_params: &BTreeMap<String, String>) -> Strin
 pub async fn persist_attempt_enrichment_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
+    organization_id: Option<&str>,
     attempt_id: &str,
     payment_params: &BTreeMap<String, String>,
 ) -> Result<(), CommerceServiceError> {
@@ -85,6 +86,7 @@ pub async fn persist_attempt_enrichment_postgres(
             updated_at = $2::timestamptz
         WHERE id = CAST($3 AS TEXT)
           AND tenant_id = CAST($4 AS TEXT)
+          AND ((organization_id = CAST($5 AS TEXT)) OR (organization_id = '0' AND $5 IS NULL))
           AND deleted_at IS NULL
         "#,
     )
@@ -92,6 +94,7 @@ pub async fn persist_attempt_enrichment_postgres(
     .bind(&now)
     .bind(attempt_id)
     .bind(tenant_id)
+    .bind(organization_id)
     .execute(pool)
     .await
     .map_err(|error| store_error("failed to persist payment attempt enrichment", error))?;
@@ -110,26 +113,33 @@ fn ensure_attempt_enrichment_persisted(rows_affected: u64) -> Result<(), Commerc
 pub async fn load_payment_attempt_provider_context_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
+    organization_id: Option<&str>,
     owner_user_id: &str,
     payment_id: &str,
 ) -> Result<Option<PaymentAttemptProviderContext>, CommerceServiceError> {
+    let organization_scope = organization_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("0");
     let row = sqlx::query(
         r#"
         SELECT pa.id, pa.channel_id, c.provider_account_id, pa.provider_code, pa.out_trade_no,
                pa.provider_app_id,
                CAST(pa.amount AS BIGINT)::TEXT AS amount, pa.currency_code, pa.tenant_id,
-               pa.callback_payload, pa.idempotency_key
+           CAST(pa.callback_payload AS TEXT) AS callback_payload, pa.idempotency_key
         FROM commerce_payment_attempt pa
         LEFT JOIN commerce_payment_channel c ON c.id = pa.channel_id
         WHERE pa.tenant_id = CAST($1 AS TEXT)
           AND pa.owner_user_id = CAST($2 AS TEXT)
           AND pa.id = CAST($3 AS TEXT)
+          AND pa.organization_id = CAST($4 AS TEXT)
           AND pa.deleted_at IS NULL
         "#,
     )
     .bind(tenant_id)
     .bind(owner_user_id)
     .bind(payment_id)
+    .bind(organization_scope)
     .fetch_optional(pool)
     .await
     .map_err(|error| store_error("failed to load payment attempt provider context", error))?;
@@ -163,7 +173,7 @@ pub async fn load_payment_attempt_provider_context_by_id_postgres(
         SELECT pa.id, pa.channel_id, c.provider_account_id, pa.provider_code, pa.out_trade_no,
                pa.provider_app_id,
                CAST(pa.amount AS BIGINT)::TEXT AS amount, pa.currency_code, pa.tenant_id,
-               pa.callback_payload, pa.idempotency_key
+           CAST(pa.callback_payload AS TEXT) AS callback_payload, pa.idempotency_key
         FROM commerce_payment_attempt pa
         LEFT JOIN commerce_payment_channel c ON c.id = pa.channel_id
         WHERE pa.id = CAST($1 AS TEXT)
@@ -176,6 +186,66 @@ pub async fn load_payment_attempt_provider_context_by_id_postgres(
     .map_err(|error| {
         store_error(
             "failed to load payment attempt provider context by id",
+            error,
+        )
+    })?;
+    Ok(row.map(|row| {
+        let callback_payload = string_cell(&row, "callback_payload");
+        PaymentAttemptProviderContext {
+            attempt_id: string_cell(&row, "id"),
+            channel_id: row.try_get("channel_id").ok().flatten(),
+            provider_account_id: provider_account_id_from_callback_payload(&callback_payload)
+                .or_else(|| row.try_get("provider_account_id").ok().flatten()),
+            provider_code: string_cell(&row, "provider_code"),
+            out_trade_no: string_cell(&row, "out_trade_no"),
+            amount: string_cell(&row, "amount"),
+            currency_code: row.try_get("currency_code").ok().flatten(),
+            tenant_id: string_cell(&row, "tenant_id"),
+            idempotency_key: string_cell(&row, "idempotency_key"),
+            provider_transaction_id: provider_transaction_id_from_callback_payload(
+                &callback_payload,
+            ),
+            provider_app_id: row.try_get("provider_app_id").ok().flatten(),
+            payment_metadata: payment_metadata_from_callback_payload(&callback_payload),
+        }
+    }))
+}
+/// Loads the same provider context under the caller's verified tenant and
+/// organization scope, for refund/compensation paths that act on a known
+/// attempt. A tenant login (no organization) binds the tenant-global sentinel
+/// `'0'`; an organization login binds only its positive organization.
+pub async fn load_payment_attempt_provider_context_by_id_scoped_postgres(
+    pool: &Pool<Postgres>,
+    tenant_id: &str,
+    organization_id: Option<&str>,
+    payment_attempt_id: &str,
+) -> Result<Option<PaymentAttemptProviderContext>, CommerceServiceError> {
+    let organization_scope = organization_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("0");
+    let row = sqlx::query(
+        r#"
+        SELECT pa.id, pa.channel_id, c.provider_account_id, pa.provider_code, pa.out_trade_no,
+               pa.provider_app_id,
+               CAST(pa.amount AS BIGINT)::TEXT AS amount, pa.currency_code, pa.tenant_id,
+           CAST(pa.callback_payload AS TEXT) AS callback_payload, pa.idempotency_key
+        FROM commerce_payment_attempt pa
+        LEFT JOIN commerce_payment_channel c ON c.id = pa.channel_id
+        WHERE pa.tenant_id = CAST($1 AS TEXT)
+          AND pa.organization_id = CAST($2 AS TEXT)
+          AND pa.id = CAST($3 AS TEXT)
+          AND pa.deleted_at IS NULL
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(organization_scope)
+    .bind(payment_attempt_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| {
+        store_error(
+            "failed to load scoped payment attempt provider context by id",
             error,
         )
     })?;

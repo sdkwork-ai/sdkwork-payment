@@ -12,7 +12,7 @@ use sdkwork_payment_providers::{
     ProviderAccountBinding, ProviderCredentialBundle, ProviderRefundSubmissionState,
 };
 use sdkwork_payment_repository_sqlx::{
-    ensure_provider_account_matches, load_payment_attempt_provider_context_by_id_postgres,
+    ensure_provider_account_matches, load_payment_attempt_provider_context_by_id_scoped_postgres,
     load_provider_account_for_existing_payment_postgres, PaymentProviderAccountRecord,
     PostgresCommerceRefundStore, RefundAdminAudit,
 };
@@ -918,8 +918,10 @@ async fn submit_provider_refund(
 ) -> Result<ProviderRefundSubmissionState, CommerceServiceError> {
     match &state.pool {
         BackendRefundPool::Postgres(pool) => {
-            let Some(attempt) = load_payment_attempt_provider_context_by_id_postgres(
+            let Some(attempt) = load_payment_attempt_provider_context_by_id_scoped_postgres(
                 pool,
+                &subject.tenant_id,
+                subject.organization_id.as_deref(),
                 refund.payment_attempt_id(),
             )
             .await?

@@ -84,3 +84,12 @@ pub use stablecoin::{
     StablecoinChainFamily, StablecoinDepositMatch,
 };
 pub use webhook_peek::{peek_webhook_routing_fields, WebhookPeekOutcome};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use adapter::{
+    PaymentAdapterFuture, PaymentCancelPaymentIntentRequest, PaymentCapturePaymentIntentRequest,
+    PaymentCreateIntentRequest, PaymentNormalizedWebhookEvent,
+    PaymentWebhookVerificationOutcome,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use error::ProviderError;

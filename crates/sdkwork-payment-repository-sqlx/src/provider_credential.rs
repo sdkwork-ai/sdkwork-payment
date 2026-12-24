@@ -183,9 +183,11 @@ async fn fill_development_provider_credentials_locked(
             continue;
         }
         let has_active_credentials = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*)::bigint FROM commerce_payment_provider_credential WHERE provider_account_id = CAST($1 AS TEXT) AND status = 'active' AND deleted_at IS NULL",
+            "SELECT COUNT(*)::bigint FROM commerce_payment_provider_credential WHERE provider_account_id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT) AND status = 'active' AND deleted_at IS NULL",
         )
         .bind(&provider_account_id)
+        .bind(&tenant_id)
+        .bind(&organization_id)
         .fetch_one(pool)
         .await
         .map_err(store_error)?;
@@ -218,17 +220,21 @@ async fn fill_development_provider_credentials_locked(
         if provider_code.eq_ignore_ascii_case("wechat_pay") {
             if let Some(public_key_id) = generated.wechatpay_public_key_id.as_deref() {
                 sqlx::query(
-                    "UPDATE commerce_payment_provider_account SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('signVerifyMode', 'wechatpay_public_key', 'wechatpayPublicKeyId', $2), updated_at = CURRENT_TIMESTAMP WHERE id = CAST($1 AS TEXT)",
+                    "UPDATE commerce_payment_provider_account SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('signVerifyMode', 'wechatpay_public_key', 'wechatpayPublicKeyId', $2), updated_at = CURRENT_TIMESTAMP WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($3 AS TEXT) AND organization_id = CAST($4 AS TEXT)",
                 )
                 .bind(&provider_account_id)
                 .bind(public_key_id)
+                .bind(&tenant_id)
+                .bind(&organization_id)
                 .execute(pool)
                 .await
                 .map_err(store_error)?;
             }
         }
-        sqlx::query("UPDATE commerce_payment_provider_account SET last_test_status = 'success', last_tested_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = CAST($1 AS TEXT)")
+        sqlx::query("UPDATE commerce_payment_provider_account SET last_test_status = 'success', last_tested_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT)")
             .bind(&provider_account_id)
+            .bind(&tenant_id)
+            .bind(&organization_id)
             .execute(pool)
             .await
             .map_err(store_error)?;

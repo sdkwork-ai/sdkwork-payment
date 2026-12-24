@@ -41,6 +41,11 @@ pub struct ProviderCredentialBundle {
     pub paypal: Option<PayPalRegistryConfig>,
     pub adyen: Option<AdyenRegistryConfig>,
     pub webhook_base_url: Option<String>,
+    /// Test-only registry override. When present, account-specific credential
+    /// resolution keeps the mock adapters instead of constructing real PSP
+    /// clients from the seeded credential metadata.
+    #[cfg(any(test, feature = "test-support"))]
+    pub test_support_registry: Option<crate::registry::PaymentProviderRegistry>,
 }
 
 impl ProviderCredentialBundle {
@@ -52,6 +57,8 @@ impl ProviderCredentialBundle {
             paypal: load_paypal(),
             adyen: load_adyen(),
             webhook_base_url: load_webhook_base_url(),
+            #[cfg(any(test, feature = "test-support"))]
+            test_support_registry: None,
         }
     }
 
@@ -400,6 +407,7 @@ mod tests {
             paypal: None,
             adyen: None,
             webhook_base_url: None,
+            test_support_registry: None,
         };
         let account = ProviderAccountBinding {
             provider_code: "wechat_pay".to_owned(),
@@ -435,6 +443,7 @@ mod tests {
             paypal: None,
             adyen: None,
             webhook_base_url: None,
+            test_support_registry: None,
         }
     }
 
@@ -548,6 +557,7 @@ mod tests {
 
         let base_less = ProviderCredentialBundle {
             webhook_base_url: None,
+            test_support_registry: None,
             ..empty_bundle()
         };
         assert_eq!(base_less.provider_notify_url("stripe"), None);

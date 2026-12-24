@@ -32,7 +32,7 @@ use sdkwork_payment_repository_sqlx::{
     claim_due_payment_attempts_postgres, claim_due_refunds_postgres,
     ingest_provider_refund_webhook_postgres, ingest_provider_webhook_postgres,
     list_due_compensation_tenants_postgres, load_claim_attempt_provider_context_postgres,
-    load_payment_attempt_provider_context_by_id_postgres,
+    load_payment_attempt_provider_context_by_id_scoped_postgres,
     load_provider_account_for_existing_payment_postgres, provider_account_binding,
     ClaimAttemptProviderContext, ClaimedPaymentAttempt, ClaimedRefund,
     IngestProviderWebhookCommand, PaymentProviderAccountRecord,
@@ -586,11 +586,16 @@ async fn load_refund_provider_context(
     refund: &ClaimedRefund,
 ) -> Result<RefundProviderContext, ReconcileError> {
     let attempt =
-        load_payment_attempt_provider_context_by_id_postgres(pool, &refund.payment_attempt_id)
-            .await?
-            .ok_or_else(|| {
-                ReconcileError::ProviderUnavailable("original payment attempt is gone".to_owned())
-            })?;
+        load_payment_attempt_provider_context_by_id_scoped_postgres(
+            pool,
+            &refund.tenant_id,
+            refund.organization_id.as_deref(),
+            &refund.payment_attempt_id,
+        )
+        .await?
+        .ok_or_else(|| {
+            ReconcileError::ProviderUnavailable("original payment attempt is gone".to_owned())
+        })?;
     let account = resolve_account(
         pool,
         &refund.tenant_id,

@@ -107,11 +107,13 @@ impl PostgresCommerceRefundStore {
             SELECT id
             FROM commerce_order
             WHERE tenant_id = CAST($1 AS TEXT)
-              AND id = CAST($2 AS TEXT)
+              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+              AND id = CAST($3 AS TEXT)
             FOR UPDATE
             "#,
         )
         .bind(&command.tenant_id)
+        .bind(&command.organization_id)
         .bind(&command.order_id)
         .fetch_optional(&mut *tx)
         .await
@@ -793,7 +795,7 @@ impl PostgresCommerceRefundStore {
         // so another refund may have consumed it before this retry lands; the
         // submitted|failed -> processing transition must re-check the captured
         // amount rather than trusting the original creation-time check.
-        lock_order_for_refund_capacity_in_tx(&mut tx, tenant_id, &order_id).await?;
+        lock_order_for_refund_capacity_in_tx(&mut tx, tenant_id, organization_id, &order_id).await?;
         let refund_purpose = string_cell(&row, "refund_purpose");
         let row_request_no = string_cell(&row, "request_no");
         let row_idempotency_key = string_cell(&row, "idempotency_key");
@@ -1211,16 +1213,18 @@ async fn ensure_dedicated_membership_seat_shrink_refund(
 
     let prior_requests: i64 = sqlx::query_scalar(
         r#"
-        SELECT COALESCE(SUM(CAST(amount AS NUMERIC)), 0)::BIGINT
+        SELECT COALESCE(SUM(amount), 0)::BIGINT
         FROM commerce_order_refund_request
         WHERE tenant_id = CAST($1 AS TEXT)
-          AND original_order_id = CAST($2 AS TEXT)
-          AND id <> CAST($3 AS TEXT)
+          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+          AND original_order_id = CAST($3 AS TEXT)
+          AND id <> CAST($4 AS TEXT)
           AND status NOT IN ('rejected', 'provider_refund_failed')
           AND purpose <> 'membership_seat_shrink'
         "#,
     )
     .bind(tenant_id)
+    .bind(organization_id)
     .bind(evidence.order_id)
     .bind(&refund_request_id)
     .fetch_one(&mut **tx)
@@ -1231,12 +1235,14 @@ async fn ensure_dedicated_membership_seat_shrink_refund(
         SELECT COALESCE(SUM(amount_minor), 0)::BIGINT
         FROM commerce_membership_seat_refund_obligation
         WHERE tenant_id = CAST($1 AS TEXT)
-          AND source_order_id = CAST($2 AS TEXT)
-          AND id <> CAST($3 AS TEXT)
+          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+          AND source_order_id = CAST($3 AS TEXT)
+          AND id <> CAST($4 AS TEXT)
           AND status <> 'failed'
         "#,
     )
     .bind(tenant_id)
+    .bind(organization_id)
     .bind(evidence.order_id)
     .bind(&obligation_id)
     .fetch_one(&mut **tx)
@@ -1299,6 +1305,7 @@ async fn find_succeeded_payment_attempt_in_tx(
 async fn lock_order_for_refund_capacity_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
+    organization_id: Option<&str>,
     order_id: &str,
 ) -> Result<(), CommerceServiceError> {
     // Mirrors the order lock taken by `create_owner_refund`, so a retry and a
@@ -1308,11 +1315,13 @@ async fn lock_order_for_refund_capacity_in_tx(
         SELECT id
         FROM commerce_order
         WHERE tenant_id = CAST($1 AS TEXT)
-          AND id = CAST($2 AS TEXT)
+          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+          AND id = CAST($3 AS TEXT)
         FOR UPDATE
         "#,
     )
     .bind(tenant_id)
+    .bind(organization_id)
     .bind(order_id)
     .execute(&mut **tx)
     .await

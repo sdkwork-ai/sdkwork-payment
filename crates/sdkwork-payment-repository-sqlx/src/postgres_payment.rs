@@ -143,6 +143,7 @@ SET status = $1, updated_at = $2::timestamptz
 WHERE tenant_id = CAST($3 AS TEXT)
   AND owner_user_id = CAST($4 AS TEXT)
   AND id = CAST($5 AS TEXT)
+  AND organization_id = CAST($6 AS TEXT)
   AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
 "#;
 
@@ -157,8 +158,10 @@ WHERE tenant_id = CAST($3 AS TEXT)
       WHERE tenant_id = CAST($3 AS TEXT)
         AND owner_user_id = CAST($4 AS TEXT)
         AND id = CAST($5 AS TEXT)
+        AND organization_id = CAST($6 AS TEXT)
       LIMIT 1
   )
+  AND organization_id = CAST($6 AS TEXT)
   AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
 "#;
 
@@ -168,6 +171,7 @@ SET status = $1, updated_at = $2::timestamptz
 WHERE tenant_id = CAST($3 AS TEXT)
   AND owner_user_id = CAST($4 AS TEXT)
   AND id = CAST($5 AS TEXT)
+  AND organization_id = CAST($6 AS TEXT)
   AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
 "#;
 
@@ -362,6 +366,13 @@ WHERE o.tenant_id = CAST($1 AS TEXT)
             CommercePaymentStatus::Canceled.as_str(),
         )?;
         let now = current_timestamp_string();
+        let organization_scope = command
+            .organization_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("0")
+            .to_owned();
         let mut tx = self.pool.begin().await.map_err(|error| {
             store_error("failed to begin close payment record transaction", error)
         })?;
@@ -374,6 +385,7 @@ WHERE o.tenant_id = CAST($1 AS TEXT)
             WHERE tenant_id = CAST($1 AS TEXT)
               AND owner_user_id = CAST($2 AS TEXT)
               AND id = CAST($3 AS TEXT)
+              AND organization_id = CAST($4 AS TEXT)
               AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
             FOR UPDATE
             "#,
@@ -381,6 +393,7 @@ WHERE o.tenant_id = CAST($1 AS TEXT)
         .bind(&command.tenant_id)
         .bind(&command.owner_user_id)
         .bind(&command.payment_id)
+        .bind(&organization_scope)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| store_error("failed to lock payment attempt for close", error))?;
@@ -390,6 +403,7 @@ WHERE o.tenant_id = CAST($1 AS TEXT)
             .bind(&command.tenant_id)
             .bind(&command.owner_user_id)
             .bind(&command.payment_id)
+            .bind(&organization_scope)
             .execute(&mut *tx)
             .await
             .map_err(|error| store_error("failed to close payment attempt", error))?;
@@ -439,6 +453,7 @@ WHERE o.tenant_id = CAST($1 AS TEXT)
                 .bind(&command.tenant_id)
                 .bind(&command.owner_user_id)
                 .bind(&command.payment_id)
+                .bind(&organization_scope)
                 .execute(&mut *tx)
                 .await
                 .map_err(|error| store_error("failed to close parent payment intent", error))?;
@@ -457,6 +472,7 @@ WHERE o.tenant_id = CAST($1 AS TEXT)
             WHERE tenant_id = CAST($1 AS TEXT)
               AND owner_user_id = CAST($2 AS TEXT)
               AND id = CAST($3 AS TEXT)
+              AND organization_id = CAST($4 AS TEXT)
               AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
             FOR UPDATE
             "#,
@@ -464,6 +480,7 @@ WHERE o.tenant_id = CAST($1 AS TEXT)
         .bind(&command.tenant_id)
         .bind(&command.owner_user_id)
         .bind(&command.payment_id)
+        .bind(&organization_scope)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| store_error("failed to lock payment intent for close", error))?;
@@ -473,6 +490,7 @@ WHERE o.tenant_id = CAST($1 AS TEXT)
             .bind(&command.tenant_id)
             .bind(&command.owner_user_id)
             .bind(&command.payment_id)
+            .bind(&organization_scope)
             .execute(&mut *tx)
             .await
             .map_err(|error| store_error("failed to close payment intent", error))?;

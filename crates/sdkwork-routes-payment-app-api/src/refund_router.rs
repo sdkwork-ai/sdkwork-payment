@@ -16,7 +16,7 @@ use sdkwork_payment_providers::{
 };
 use sdkwork_payment_repository_sqlx::{
     ensure_provider_account_matches, load_active_provider_account_postgres,
-    load_payment_attempt_provider_context_by_id_postgres,
+    load_payment_attempt_provider_context_by_id_scoped_postgres,
     load_provider_account_for_existing_payment_postgres, resolve_refund_notify_url_postgres,
     PaymentProviderAccountRecord, PostgresCommerceRefundStore,
 };
@@ -129,9 +129,13 @@ async fn submit_provider_refund_postgres(
     refund: &RefundView,
     reason_code: Option<String>,
 ) -> Result<ProviderRefundSubmissionState, CommerceServiceError> {
-    let Some(ctx) =
-        load_payment_attempt_provider_context_by_id_postgres(pool, &refund.payment_attempt_id)
-            .await?
+    let Some(ctx) = load_payment_attempt_provider_context_by_id_scoped_postgres(
+        pool,
+        tenant_id,
+        organization_id,
+        &refund.payment_attempt_id,
+    )
+    .await?
     else {
         return Err(CommerceServiceError::not_found(
             "payment attempt provider context was not found for refund submission",

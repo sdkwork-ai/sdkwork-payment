@@ -20,6 +20,90 @@
         "crates/sdkwork-routes-payment-backend-api/src/backend_payment_refund_router.rs"
       ],
       "fallbackRule": "Read-only payment provider-account configuration lookup for refund submission only. Look up the referenced provider account by id inside the verified tenant: accept the row when its organization_id equals the resolved organization scope and, for an organization login, also accept the verified tenant's tenant-global organization_id = '0' provider-account configuration row as the declared fallback. The tenant_id predicate stays bound to the verified tenant and the status/deleted filters stay bound. This fallback covers only the commerce_payment_provider_account refund-capability configuration; refunds, payment intents, payment attempts, orders, wallets and ledgers bind the resolved organization scope exactly. Writes never use this fallback."
+    },
+    {
+      "domain": "payment",
+      "readOnly": true,
+      "operations": [
+        "payments.intents.attempts.create",
+        "payments.checkout.retrieve",
+        "refunds.create",
+        "refunds.retry",
+        "dev.refundTestPayment"
+      ],
+      "resources": [
+        "commerce_payment_notify_domain"
+      ],
+      "sources": [
+        "crates/sdkwork-payment-repository-sqlx/src/notify_domain.rs"
+      ],
+      "fallbackRule": "Read-only single-row default notify-domain resolution. For a request inside the verified tenant, return the active default row whose organization_id equals the resolved organization scope; when an organization login has no applicable organization default, fall back to the tenant's active default platform row with organization_id = '0'. A TENANT login binds only organization_id = '0'. The tenant_id predicate stays bound; the list query and every admin write bind the resolved organization scope exactly and never use this fallback."
+    },
+    {
+      "domain": "payment",
+      "readOnly": true,
+      "operations": [
+        "payments.checkout.retrieve",
+        "payments.intents.attempts.create",
+        "checkoutScenePolicy.retrieve",
+        "dev.testPaymentProducts.list"
+      ],
+      "resources": [
+        "commerce_payment_checkout_scene_policy"
+      ],
+      "sources": [
+        "crates/sdkwork-payment-repository-sqlx/src/checkout_scene_policy.rs"
+      ],
+      "fallbackRule": "Read-only checkout scene policy resolution for a buyer context. Organization-owned rules are the primary tier; when an organization login has no applicable organization rule, the tenant's platform organization_id = '0' configuration row is consulted. The query orders the organization tier first and returns one matching rule only. The tenant_id predicate stays bound; list and write operations bind the resolved organization scope exactly."
+    },
+    {
+      "domain": "payment",
+      "readOnly": true,
+      "operations": [
+        "payments.checkout.retrieve",
+        "payments.intents.attempts.create",
+        "domainSettings.retrieve",
+        "domainSettings.update",
+        "checkoutScenePolicy.retrieve"
+      ],
+      "resources": [
+        "commerce_payment_domain_setting"
+      ],
+      "sources": [
+        "crates/sdkwork-payment-repository-sqlx/src/payment_domain_setting.rs"
+      ],
+      "fallbackRule": "Read-only payment H5 domain-setting resolution. The exact organization-scope row is primary; when an organization login has no applicable active row, the tenant's active platform organization_id = '0' configuration row is consulted as one deterministic fallback row. A TENANT login binds only organization_id = '0'. The tenant_id predicate stays bound; writes always target the caller's resolved organization row."
+    },
+    {
+      "domain": "payment",
+      "readOnly": true,
+      "operations": [
+        "payments.methods.list",
+        "payments.intents.attempts.create",
+        "payments.checkout.retrieve",
+        "dev.testPaymentProducts.list",
+        "dev.testPayments",
+        "dev.checkAttemptStatus",
+        "dev.settleTestPayment",
+        "dev.cancelTestPayment",
+        "dev.refundTestPayment",
+        "dev.notificationTest",
+        "dev.webhookSignatureTest"
+      ],
+      "resources": [
+        "commerce_payment_method",
+        "commerce_payment_channel",
+        "commerce_payment_route_rule",
+        "commerce_payment_provider",
+        "commerce_payment_provider_account"
+      ],
+      "sources": [
+        "crates/sdkwork-payment-repository-sqlx/src/payment_channel.rs",
+        "crates/sdkwork-payment-repository-sqlx/src/payment_method.rs",
+        "crates/sdkwork-payment-repository-sqlx/src/provider_account.rs",
+        "crates/sdkwork-routes-payment-backend-api/src/backend_payment_integration_router.rs"
+      ],
+      "fallbackRule": "Read-only payment configuration and catalog fallback for checkout and the admin test console: payment methods, provider channels, route rules, provider inventory, and the provider account configuration selected by a channel. The channel-selection organization tier is primary; the tenant-global organization_id = '0' tier is consulted only when the organization tier has no applicable row, and a single-row selection returns exactly one tier. Method lists keep the organization method as the primary row per method key and never mix another organization's rows; scene and provider eligibility derive from the effective organization-first tier. Provider-account rows are read-only configuration for routing the attempt's provider; credentials, payment intents, payment attempts, refunds, orders, wallets and ledgers always bind both tenant_id and the resolved organization scope exactly. Writes always target the caller's own organization row."
     }
   ]
 }

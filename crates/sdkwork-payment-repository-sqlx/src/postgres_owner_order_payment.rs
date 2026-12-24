@@ -960,12 +960,14 @@ async fn load_owner_payment_outcome_by_idempotency_in_tx(
         INNER JOIN commerce_payment_attempt pa
             ON pa.payment_intent_id = pi.id
            AND pa.tenant_id = pi.tenant_id
+           AND pa.organization_id = pi.organization_id
            AND pa.owner_user_id = pi.owner_user_id
            AND pa.order_id = pi.order_id
         WHERE pi.tenant_id = CAST($1 AS TEXT)
           AND pi.order_id = CAST($2 AS TEXT)
           AND pi.idempotency_key = CAST($3 AS TEXT)
           AND ((pi.organization_id = CAST($4 AS TEXT)) OR (pi.organization_id = '0' AND $4 IS NULL))
+          AND ((pa.organization_id = CAST($4 AS TEXT)) OR (pa.organization_id = '0' AND $4 IS NULL))
           AND pi.owner_user_id = CAST($5 AS TEXT)
           AND pi.deleted_at IS NULL
         ORDER BY pa.created_at DESC, pa.id DESC
@@ -1033,10 +1035,12 @@ async fn load_reusable_owner_payment_in_tx(
             ON o.id = pa.order_id
            AND o.tenant_id = pa.tenant_id
            AND o.owner_user_id = pa.owner_user_id
+           AND ((o.organization_id = CAST($5 AS TEXT)) OR (o.organization_id = '0' AND $5 IS NULL))
         WHERE pa.tenant_id = CAST($1 AS TEXT)
           AND pa.owner_user_id = CAST($2 AS TEXT)
           AND pa.order_id = CAST($3 AS TEXT)
           AND pa.payment_method = CAST($4 AS TEXT)
+          AND ((pa.organization_id = CAST($5 AS TEXT)) OR (pa.organization_id = '0' AND $5 IS NULL))
           AND LOWER(COALESCE(pa.status, '')) IN ('created', 'pending', 'processing')
           AND pa.deleted_at IS NULL
           AND pa.expires_at IS NOT NULL
@@ -1051,6 +1055,7 @@ async fn load_reusable_owner_payment_in_tx(
     .bind(&command.owner_user_id)
     .bind(&command.order_id)
     .bind(&command.payment_method)
+    .bind(&command.organization_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| store_error("failed to load reusable owner payment", error))?;

@@ -157,9 +157,14 @@ pub async fn enrich_payment_record_checkout_postgres(
     if !payment_record_is_checkout_eligible(&record.status) {
         return Ok(base);
     }
-    let Some(ctx) =
-        load_payment_attempt_provider_context_postgres(pool, tenant_id, owner_user_id, &record.id)
-            .await?
+    let Some(ctx) = load_payment_attempt_provider_context_postgres(
+        pool,
+        tenant_id,
+        organization_id,
+        owner_user_id,
+        &record.id,
+    )
+    .await?
     else {
         return Ok(base);
     };
@@ -246,6 +251,7 @@ async fn enrich_owner_order_payment_postgres_locked(
     let attempt_context = load_payment_attempt_provider_context_postgres(
         pool,
         context.tenant_id,
+        context.organization_id,
         &owner_user_id,
         &outcome.payment_id,
     )
@@ -297,8 +303,17 @@ async fn enrich_owner_order_payment_postgres_locked(
         persist_attempt_payment_app_snapshot_postgres(
             pool,
             &attempt_context,
+            context.organization_id,
             binding,
             account.as_ref().map(|record| record.id.as_str()),
+        )
+        .await?;
+    } else if let Some(account) = account.as_ref() {
+        persist_attempt_provider_account_snapshot_postgres(
+            pool,
+            &attempt_context,
+            context.organization_id,
+            &account.id,
         )
         .await?;
     }
@@ -437,6 +452,7 @@ async fn enrich_owner_order_payment_postgres_locked(
     persist_attempt_enrichment_postgres(
         pool,
         context.tenant_id,
+        context.organization_id,
         &enriched.payment_id,
         &enriched.payment_params,
     )
@@ -697,6 +713,7 @@ async fn provider_account_for_attempt_postgres(
 async fn persist_attempt_payment_app_snapshot_postgres(
     pool: &PgPool,
     attempt: &crate::payment_attempt_context::PaymentAttemptProviderContext,
+    organization_id: Option<&str>,
     binding: &ResolvedPaymentAppBinding,
     provider_account_id: Option<&str>,
 ) -> Result<(), CommerceServiceError> {
@@ -704,7 +721,9 @@ async fn persist_attempt_payment_app_snapshot_postgres(
         "UPDATE commerce_payment_attempt \
          SET app_identity_id = $2, provider_app_id = $3, merchant_id = $4, \
              payment_product = $5, provider_account_id = COALESCE($6, provider_account_id) \
-         WHERE id = $1 AND tenant_id = $7 AND deleted_at IS NULL",
+         WHERE id = $1 AND tenant_id = $7 \
+           AND ((organization_id = CAST($8 AS TEXT)) OR (organization_id = '0' AND $8 IS NULL)) \
+           AND deleted_at IS NULL",
     )
     .bind(&attempt.attempt_id)
     .bind(&binding.app_identity_id)
@@ -713,10 +732,36 @@ async fn persist_attempt_payment_app_snapshot_postgres(
     .bind(&binding.product_code)
     .bind(provider_account_id)
     .bind(&attempt.tenant_id)
+    .bind(organization_id)
     .execute(pool)
     .await
     .map_err(|error| {
         crate::shared::store_error("failed to persist payment app binding snapshot", error)
+    })?;
+    Ok(())
+}
+
+async fn persist_attempt_provider_account_snapshot_postgres(
+    pool: &PgPool,
+    attempt: &crate::payment_attempt_context::PaymentAttemptProviderContext,
+    organization_id: Option<&str>,
+    provider_account_id: &str,
+) -> Result<(), CommerceServiceError> {
+    sqlx::query(
+        "UPDATE commerce_payment_attempt \
+         SET provider_account_id = COALESCE(provider_account_id, $2) \
+         WHERE id = $1 AND tenant_id = $3 \
+           AND ((organization_id = CAST($4 AS TEXT)) OR (organization_id = '0' AND $4 IS NULL)) \
+           AND deleted_at IS NULL",
+    )
+    .bind(&attempt.attempt_id)
+    .bind(provider_account_id)
+    .bind(&attempt.tenant_id)
+    .bind(organization_id)
+    .execute(pool)
+    .await
+    .map_err(|error| {
+        crate::shared::store_error("failed to persist provider account snapshot", error)
     })?;
     Ok(())
 }

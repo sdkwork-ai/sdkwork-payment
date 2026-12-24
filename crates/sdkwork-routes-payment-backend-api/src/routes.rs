@@ -63,6 +63,11 @@ mod tests {
             .merge(backend_payment_admin_router_with_postgres_pool(pool.clone()))
             .merge(backend_payment_intent_router_with_postgres_pool(pool.clone()))
             .merge(backend_payment_refund_router_with_postgres_pool(pool.clone()))
+            .merge(
+                crate::backend_payment_relationship_router::backend_payment_relationship_router_with_postgres_pool(
+                    pool.clone(),
+                ),
+            )
             .merge(crate::backend_payment_integration_router::backend_payment_integration_router_with_postgres_pool(pool));
 
         for route in crate::http_route_manifest::backend_route_manifest().routes() {

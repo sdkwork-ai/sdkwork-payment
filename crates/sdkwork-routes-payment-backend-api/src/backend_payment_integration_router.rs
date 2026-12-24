@@ -1544,6 +1544,7 @@ impl TestPaymentLaunchKind {
 async fn persist_test_attempt_payment_metadata_postgres(
     pool: &PgPool,
     tenant_id: &str,
+    organization_id: Option<&str>,
     attempt_id: &str,
     payer_identity: &Value,
 ) -> Result<(), sdkwork_contract_service::CommerceServiceError> {
@@ -1555,6 +1556,7 @@ async fn persist_test_attempt_payment_metadata_postgres(
             updated_at = CAST($2 AS timestamptz)
         WHERE id = CAST($3 AS TEXT)
           AND tenant_id = CAST($4 AS TEXT)
+          AND ((organization_id = CAST($5 AS TEXT)) OR (organization_id = '0' AND $5 IS NULL))
           AND deleted_at IS NULL
         "#,
     )
@@ -1562,6 +1564,7 @@ async fn persist_test_attempt_payment_metadata_postgres(
     .bind(now_string())
     .bind(attempt_id)
     .bind(tenant_id)
+    .bind(organization_id)
     .execute(pool)
     .await
     .map_err(storage)?;
@@ -1628,6 +1631,7 @@ async fn create_test_payment_checkout(
             persist_test_attempt_payment_metadata_postgres(
                 pool,
                 &subject.tenant_id,
+                subject.organization_id.as_deref(),
                 &attempt.attempt_id,
                 payer_identity,
             )
@@ -2360,10 +2364,13 @@ async fn load_testable_method_catalog(
         .filter(|value| !value.is_empty())
         .unwrap_or("0");
     let rows = sqlx::query(
-        "SELECT method_key, status FROM commerce_payment_method \
+        "SELECT DISTINCT ON (method_key) method_key, status FROM commerce_payment_method \
          WHERE tenant_id = CAST($1 AS TEXT) \
            AND (organization_id = CAST($2 AS TEXT) OR organization_id = '0') \
-           AND deleted_at IS NULL",
+           AND deleted_at IS NULL \
+         ORDER BY method_key ASC, \
+                  CASE WHEN organization_id = CAST($2 AS TEXT) THEN 0 ELSE 1 END ASC, \
+                  sort_order ASC, id ASC",
     )
     .bind(&subject.tenant_id)
     .bind(organization_id)
@@ -2397,6 +2404,17 @@ async fn load_testable_channel_catalog(
          LEFT JOIN commerce_payment_provider_account a ON a.id = c.provider_account_id AND a.deleted_at IS NULL \
          WHERE c.tenant_id = CAST($1 AS TEXT) \
            AND (c.organization_id = CAST($2 AS TEXT) OR c.organization_id = '0') \
+           AND c.organization_id = CASE \
+                 WHEN CAST($2 AS TEXT) <> '0' AND EXISTS ( \
+                     SELECT 1 FROM commerce_payment_channel cx \
+                     WHERE cx.tenant_id = c.tenant_id \
+                       AND cx.organization_id = CAST($2 AS TEXT) \
+                       AND cx.deleted_at IS NULL \
+                       AND cx.status = 'active' \
+                       AND (cx.method_id = c.method_id OR (cx.method_id IS NULL AND c.method_id IS NULL AND LOWER(cx.provider_code) = LOWER(c.provider_code))) \
+                 ) THEN CAST($2 AS TEXT) \
+                 ELSE '0' \
+               END \
            AND c.deleted_at IS NULL \
            AND c.status = 'active'",
     )
@@ -2714,8 +2732,10 @@ async fn submit_test_payment_refund(
     sdkwork_contract_service::CommerceServiceError,
 > {
     let Some(context) =
-        sdkwork_payment_repository_sqlx::load_payment_attempt_provider_context_by_id_postgres(
+        sdkwork_payment_repository_sqlx::load_payment_attempt_provider_context_by_id_scoped_postgres(
             pool,
+            &subject.tenant_id,
+            subject.organization_id.as_deref(),
             &refund.payment_attempt_id,
         )
         .await?
@@ -3436,17 +3456,31 @@ async fn load_provider_account_for_attempt(
     };
     // The channel→account join resolves inside the attempt's tenant; the
     // subject organization is not part of this lookup's identity.
+    // The channel belongs to the attempt's organization tier; an organization
+    // login may resolve the declared read-only platform configuration tier only
+    // when its own organization tier has no applicable channel. Organization
+    // rows rank before the tenant-global `'0'` tier.
+    let organization_scope = attempt
+        .organization_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("0");
     let row = sqlx::query(
         "SELECT a.id, a.provider_code, a.merchant_id, a.environment, a.secret_ref, \
                 a.webhook_secret_ref, a.certificate_ref, a.primary_secret, a.webhook_secret, \
                 a.certificate, a.metadata, a.status \
          FROM commerce_payment_channel c \
          INNER JOIN commerce_payment_provider_account a ON a.id = c.provider_account_id AND a.deleted_at IS NULL \
-         WHERE c.id = CAST($1 AS TEXT) AND c.tenant_id = CAST($2 AS TEXT) AND c.deleted_at IS NULL \
+         WHERE c.id = CAST($1 AS TEXT) AND c.tenant_id = CAST($2 AS TEXT) \
+           AND (c.organization_id = CAST($3 AS TEXT) OR c.organization_id = '0') \
+           AND c.deleted_at IS NULL \
+         ORDER BY CASE WHEN c.organization_id = CAST($3 AS TEXT) THEN 0 ELSE 1 END, c.id \
          LIMIT 1",
     )
     .bind(channel_id)
     .bind(&attempt.tenant_id)
+    .bind(organization_scope)
     .fetch_optional(pool)
     .await
     .map_err(storage)?;
@@ -3483,11 +3517,17 @@ async fn load_payment_method_for_test(
 ) -> Result<Option<TestPaymentMethodRecord>, sdkwork_contract_service::CommerceServiceError> {
     match pool {
         IntegrationPool::Postgres(pool) => {
+            let organization_scope = subject
+                .organization_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("0");
             let row = sqlx::query(
-                "SELECT method_key, provider_code, status FROM commerce_payment_method WHERE tenant_id = CAST($1 AS TEXT) AND (organization_id = CAST($2 AS TEXT) OR organization_id = '0') AND method_key = CAST($3 AS TEXT) AND deleted_at IS NULL LIMIT 1",
+                "SELECT method_key, provider_code, status FROM commerce_payment_method WHERE tenant_id = CAST($1 AS TEXT) AND (organization_id = CAST($2 AS TEXT) OR organization_id = '0') AND method_key = CAST($3 AS TEXT) AND deleted_at IS NULL ORDER BY CASE WHEN organization_id = CAST($2 AS TEXT) THEN 0 ELSE 1 END, sort_order ASC, id ASC LIMIT 1",
             )
             .bind(&subject.tenant_id)
-            .bind(&subject.organization_id)
+            .bind(organization_scope)
             .bind(method_key)
             .fetch_optional(pool)
             .await

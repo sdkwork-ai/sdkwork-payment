@@ -10,6 +10,9 @@ description = "Payment service provider adapters (Stripe, Alipay, WeChat Pay) fo
 
 [lints]
 workspace = true
+
+[features]
+test-support = []
 [lib]
 path = "src/lib.rs"
 name = "sdkwork_payment_providers"

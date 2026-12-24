@@ -968,6 +968,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
             SET status = $1, updated_at = $2::timestamptz
             WHERE id = CAST($3 AS TEXT)
               AND tenant_id = CAST($4 AS TEXT)
+              AND ((organization_id = CAST($5 AS TEXT)) OR (organization_id = '0' AND $6 IS NULL))
               AND deleted_at IS NULL
             "#,
         )
@@ -975,6 +976,8 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
         .bind(now)
         .bind(&payment_intent_id)
         .bind(&resolved_tenant_id)
+        .bind(&resolved_organization_id)
+        .bind(&resolved_organization_id)
         .execute(&mut **tx)
         .await
         .map_err(|error| store_error("failed to update payment intent from webhook", error))?;
@@ -1004,6 +1007,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
             WHERE id = CAST($3 AS TEXT)
               AND payment_intent_id = CAST($4 AS TEXT)
               AND tenant_id = CAST($5 AS TEXT)
+              AND ((organization_id = CAST($6 AS TEXT)) OR (organization_id = '0' AND $7 IS NULL))
               AND deleted_at IS NULL
             "#,
         )
@@ -1012,6 +1016,8 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
         .bind(&attempt_id)
         .bind(&payment_intent_id)
         .bind(&resolved_tenant_id)
+        .bind(&resolved_organization_id)
+        .bind(&resolved_organization_id)
         .execute(&mut **tx)
         .await
         .map_err(|error| store_error("failed to update payment attempt from webhook", error))?;

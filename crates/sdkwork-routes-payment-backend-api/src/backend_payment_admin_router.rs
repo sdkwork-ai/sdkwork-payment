@@ -1555,27 +1555,56 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
         payload: BackendPaymentChannelPayload,
     ) -> CommerceBackendPaymentAdminFuture<'a, serde_json::Value> {
         Box::pin(async move {
-            let id = payload.id.clone().unwrap_or_else(|| {
-                stable_storage_id(&["payment-channel", &payload.tenant_id, &payload.channel_no])
-            });
-            let now = current_timestamp_string();
-            // Platform rows persist the sentinel organization scope (`"0"`) so
-            // tenant (personal) sessions never write NULL into the NOT NULL
-            // `organization_id` column.
             let organization_id = payload
                 .organization_id
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .unwrap_or("0");
+            let id = payload.id.clone().unwrap_or_else(|| {
+                stable_storage_id(&[
+                    "payment-channel",
+                    &payload.tenant_id,
+                    organization_id,
+                    &payload.channel_no,
+                ])
+            });
+            let now = current_timestamp_string();
+            // Platform rows persist the sentinel organization scope (`"0"`) so
+            // tenant (personal) sessions never write NULL into the NOT NULL
+            // `organization_id` column.
+            if payload.id.is_some() {
+                let owned = sqlx::query_scalar::<_, i64>(
+                    "SELECT 1::bigint FROM commerce_payment_channel WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT) AND deleted_at IS NULL LIMIT 1",
+                )
+                .bind(&id)
+                .bind(&payload.tenant_id)
+                .bind(organization_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| {
+                    CommerceServiceError::storage(format!(
+                        "failed to authorize payment channel update: {error}"
+                    ))
+                })?;
+                if owned.is_none() {
+                    return Err(CommerceServiceError::not_found(
+                        "payment channel was not found",
+                    ));
+                }
+            }
             // `commerce_payment_channel.provider_code` is NOT NULL and the
             // channel API does not carry it; the channel inherits the code of
-            // its bound provider account.
+            // its bound provider account. The account lookup stays inside the
+            // resolved organization scope, with platform configuration (`"0"`)
+            // accepted only as the declared read-only payment configuration
+            // tier for an organization login.
             let provider_code = sqlx::query_scalar::<_, String>(
-                "SELECT provider_code FROM commerce_payment_provider_account WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND deleted_at IS NULL",
+                "SELECT provider_code FROM commerce_payment_provider_account WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND (organization_id = CAST($3 AS TEXT) OR (organization_id = '0' AND CAST($3 AS TEXT) <> '0')) AND deleted_at IS NULL",
             )
             .bind(&payload.provider_account_id)
             .bind(&payload.tenant_id)
+            .bind(organization_id)
             .fetch_optional(&self.pool)
             .await
             .map_err(|error| {
@@ -1588,6 +1617,27 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                     "payment provider account was not found for payment channel",
                 )
             })?;
+            let method_id = payload.method_id.trim();
+            if !method_id.is_empty() {
+                let method_owned = sqlx::query_scalar::<_, i64>(
+                    "SELECT 1::bigint FROM commerce_payment_method WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND (organization_id = CAST($3 AS TEXT) OR (organization_id = '0' AND CAST($3 AS TEXT) <> '0')) AND deleted_at IS NULL LIMIT 1",
+                )
+                .bind(method_id)
+                .bind(&payload.tenant_id)
+                .bind(organization_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| {
+                    CommerceServiceError::storage(format!(
+                        "failed to authorize payment channel method: {error}"
+                    ))
+                })?;
+                if method_owned.is_none() {
+                    return Err(CommerceServiceError::not_found(
+                        "payment method was not found for payment channel",
+                    ));
+                }
+            }
             let row = sqlx::query(
                 r#"
                 INSERT INTO commerce_payment_channel
@@ -1642,6 +1692,27 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
         actor: BackendAdminActor,
     ) -> CommerceBackendPaymentAdminFuture<'a, ()> {
         Box::pin(async move {
+            // Authorize the target channel inside the resolved organization
+            // scope before running any cross-row integrity checks by id.
+            let organization_id = scope.resolved_organization_id()?.to_owned();
+            let owned = sqlx::query_scalar::<_, i64>(
+                "SELECT 1::bigint FROM commerce_payment_channel WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT) AND deleted_at IS NULL LIMIT 1",
+            )
+            .bind(&channel_id)
+            .bind(&scope.tenant_id)
+            .bind(&organization_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| {
+                CommerceServiceError::storage(format!(
+                    "failed to authorize payment channel delete: {error}"
+                ))
+            })?;
+            if owned.is_none() {
+                return Err(CommerceServiceError::not_found(
+                    "payment channel was not found",
+                ));
+            }
             // A channel with live payments must stay resolvable: deleting it would
             // strand pending attempts (the payer's checkout can no longer resolve
             // the provider) and break reconciliation and refunds afterwards.
@@ -1650,6 +1721,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 SELECT 1
                 FROM commerce_payment_attempt
                 WHERE tenant_id = CAST($1 AS TEXT)
+                  AND organization_id = CAST($3 AS TEXT)
                   AND channel_id = CAST($2 AS TEXT)
                   AND status IN ('created', 'pending', 'processing')
                   AND deleted_at IS NULL
@@ -1658,6 +1730,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             )
             .bind(&scope.tenant_id)
             .bind(&channel_id)
+            .bind(&organization_id)
             .fetch_optional(&self.pool)
             .await
             .map_err(|error| {
@@ -1675,14 +1748,14 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 SELECT 1
                 FROM commerce_payment_route_rule
                 WHERE tenant_id = CAST($1 AS TEXT)
-                  AND (organization_id = CAST($2 AS TEXT) OR (organization_id = '0' AND $2::text IS NULL))
-                  AND channel_id = CAST($3 AS TEXT)
+                  AND organization_id = CAST($3 AS TEXT)
+                  AND channel_id = CAST($2 AS TEXT)
                 LIMIT 1
                 "#,
             )
             .bind(&scope.tenant_id)
-            .bind(scope.organization_id.as_deref())
             .bind(&channel_id)
+            .bind(&organization_id)
             .fetch_optional(&self.pool)
             .await
             .map_err(|error| {
@@ -1828,10 +1901,6 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
         payload: BackendRouteRulePayload,
     ) -> CommerceBackendPaymentAdminFuture<'a, serde_json::Value> {
         Box::pin(async move {
-            let id = payload.id.clone().unwrap_or_else(|| {
-                stable_storage_id(&["payment-route-rule", &payload.tenant_id, &payload.rule_no])
-            });
-            let now = current_timestamp_string();
             // Platform rows persist the sentinel organization scope (`"0"`) so
             // tenant (personal) sessions never write NULL into the NOT NULL
             // `organization_id` column.
@@ -1841,10 +1910,37 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .unwrap_or("0");
+            let id = payload.id.clone().unwrap_or_else(|| {
+                stable_storage_id(&[
+                    "payment-route-rule",
+                    &payload.tenant_id,
+                    organization_id,
+                    &payload.rule_no,
+                ])
+            });
+            let now = current_timestamp_string();
             // `ruleNo` is immutable and is not part of the update command, so an
             // update is addressed by id. Re-inserting the row through the
             // (tenant, organization, rule_no) upsert would target a rule_no that
             // does not exist yet and then collide on the primary key.
+            let channel_owned = sqlx::query_scalar::<_, i64>(
+                "SELECT 1::bigint FROM commerce_payment_channel WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND (organization_id = CAST($3 AS TEXT) OR (organization_id = '0' AND CAST($3 AS TEXT) <> '0')) AND deleted_at IS NULL LIMIT 1",
+            )
+            .bind(&payload.channel_id)
+            .bind(&payload.tenant_id)
+            .bind(organization_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| {
+                CommerceServiceError::storage(format!(
+                    "failed to authorize payment route rule channel: {error}"
+                ))
+            })?;
+            if channel_owned.is_none() {
+                return Err(CommerceServiceError::not_found(
+                    "payment channel was not found for payment route rule",
+                ));
+            }
             let row = if payload.id.is_some() {
                 let row = sqlx::query(
                     r#"
@@ -1889,7 +1985,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 .bind(payload.ends_at.as_deref())
                 .bind(&now)
                 .bind(&payload.tenant_id)
-                .bind(payload.organization_id.as_deref())
+                .bind(organization_id)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(|error| {
@@ -2183,15 +2279,14 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
         domain_id: String,
     ) -> CommerceBackendPaymentAdminFuture<'a, ()> {
         Box::pin(async move {
+            let organization_id = scope.resolved_organization_id()?.to_owned();
             sdkwork_payment_repository_sqlx::delete_notify_domain_postgres(
                 &self.pool,
                 &scope.tenant_id,
+                &organization_id,
                 &domain_id,
             )
             .await
-            .map_err(|error| {
-                CommerceServiceError::storage(format!("failed to delete notify domain: {error:?}"))
-            })
         })
     }
     fn retrieve_payment_domain_setting<'a>(

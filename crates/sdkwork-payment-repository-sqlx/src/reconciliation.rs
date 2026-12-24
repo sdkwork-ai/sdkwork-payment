@@ -118,6 +118,10 @@ pub async fn claim_reconciliation_run_postgres(
     run_id: &str,
     stale_after_seconds: i64,
 ) -> Result<ReconciliationClaimOutcome, CommerceServiceError> {
+    let organization_scope = organization_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("0");
     let mut transaction = pool
         .begin()
         .await
@@ -165,11 +169,14 @@ pub async fn claim_reconciliation_run_postgres(
     sqlx::query(
         r#"
         DELETE FROM commerce_payment_reconciliation_mismatch
-        WHERE tenant_id = CAST($1 AS TEXT) AND run_id = CAST($2 AS TEXT)
+        WHERE tenant_id = CAST($1 AS TEXT)
+          AND run_id = CAST($2 AS TEXT)
+          AND organization_id = CAST($3 AS TEXT)
         "#,
     )
     .bind(tenant_id)
     .bind(run_id)
+    .bind(organization_scope)
     .execute(&mut *transaction)
     .await
     .map_err(|error| store_error("failed to clear stale reconciliation mismatches", error))?;
@@ -185,6 +192,7 @@ pub async fn claim_reconciliation_run_postgres(
             version = version + 1
         WHERE id = CAST($1 AS TEXT)
           AND tenant_id = CAST($2 AS TEXT)
+          AND organization_id = CAST($3 AS TEXT)
           AND status IN ('queued', 'running')
           AND deleted_at IS NULL
         RETURNING id, tenant_id, organization_id, run_no, provider_code, provider_account_id,
@@ -196,6 +204,7 @@ pub async fn claim_reconciliation_run_postgres(
     )
     .bind(run_id)
     .bind(tenant_id)
+    .bind(organization_scope)
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| store_error("failed to mark reconciliation run running", error))?;
@@ -469,6 +478,7 @@ pub async fn finalize_reconciliation_run_postgres(
             version = version + 1
         WHERE id = CAST($1 AS TEXT)
           AND tenant_id = CAST($8 AS TEXT)
+          AND organization_id = CAST($9 AS TEXT)
           AND status = 'running'
         "#,
     )
@@ -480,6 +490,13 @@ pub async fn finalize_reconciliation_run_postgres(
     .bind(execution.total_difference_amount_minor.to_string())
     .bind(failure_reason.as_deref())
     .bind(&run.tenant_id)
+    .bind(
+        run.organization_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("0"),
+    )
     .execute(&mut *transaction)
     .await
     .map_err(|error| store_error("failed to finalize reconciliation run", error))?;
@@ -526,12 +543,20 @@ pub async fn fail_reconciliation_run_postgres(
             version = version + 1
         WHERE id = CAST($1 AS TEXT)
           AND tenant_id = CAST($3 AS TEXT)
+          AND organization_id = CAST($4 AS TEXT)
           AND status = 'running'
         "#,
     )
     .bind(&run.id)
     .bind(&reason)
     .bind(&run.tenant_id)
+    .bind(
+        run.organization_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("0"),
+    )
     .execute(&mut *transaction)
     .await
     .map_err(|error| store_error("failed to mark reconciliation run failed", error))?;

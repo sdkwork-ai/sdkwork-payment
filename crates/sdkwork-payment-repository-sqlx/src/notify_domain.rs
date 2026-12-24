@@ -141,6 +141,10 @@ pub async fn load_default_notify_domain_postgres(
     tenant_id: &str,
     organization_id: Option<&str>,
 ) -> Result<Option<NotifyDomainView>, CommerceServiceError> {
+    let organization_scope = organization_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("0");
     let rows = sqlx::query(
         r#"
         SELECT id, tenant_id, organization_id, protocol, hostname, port,
@@ -149,17 +153,19 @@ pub async fn load_default_notify_domain_postgres(
         WHERE tenant_id = CAST($1 AS TEXT)
           AND is_default
           AND status = 'active'
-          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+          AND (
+                organization_id = CAST($2 AS TEXT)
+                OR (organization_id = '0' AND CAST($2 AS TEXT) <> '0')
+              )
           AND deleted_at IS NULL
-        ORDER BY CASE WHEN organization_id = $2 THEN 0 ELSE 1 END,
-                 organization_id = '0' DESC,
+        ORDER BY CASE WHEN organization_id = CAST($2 AS TEXT) THEN 0 ELSE 1 END,
                  sort_order ASC,
                  id ASC
         LIMIT 1
         "#,
     )
     .bind(tenant_id)
-    .bind(organization_id.unwrap_or("0"))
+    .bind(organization_scope)
     .fetch_all(pool)
     .await
     .map_err(|error| store_error("failed to load default notify domain", error))?;
@@ -188,14 +194,19 @@ pub async fn list_notify_domains_postgres(
                COUNT(*) OVER() AS total_count
         FROM commerce_payment_notify_domain
         WHERE tenant_id = CAST($1 AS TEXT)
-          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+          AND organization_id = CAST($2 AS TEXT)
           AND deleted_at IS NULL
         ORDER BY organization_id = '0' DESC, sort_order ASC, created_at DESC, id DESC
         LIMIT $3 OFFSET $4
         "#,
     )
     .bind(tenant_id)
-    .bind(organization_id.unwrap_or("0"))
+    .bind(
+        organization_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("0"),
+    )
     .bind(limit)
     .bind(offset)
     .fetch_all(pool)
@@ -233,17 +244,43 @@ pub async fn upsert_notify_domain_postgres(
     let organization_bind = command
         .organization_id
         .clone()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "0".to_owned());
-    let id = command.id.clone().unwrap_or_else(|| {
-        stable_storage_id(&[
-            "notify-domain",
-            &command.tenant_id,
-            &organization_bind,
-            &command.protocol,
-            &command.hostname,
-            &command.idempotency_key,
-        ])
-    });
+    let id = command
+        .id
+        .clone()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            stable_storage_id(&[
+                "notify-domain",
+                &command.tenant_id,
+                &organization_bind,
+                &command.protocol,
+                &command.hostname,
+                &command.idempotency_key,
+            ])
+        });
+    if command.id.is_some() {
+        // An update by id is authorized against the resolved tenant and
+        // organization scope. A row owned by another scope is reported as not
+        // found instead of being rewritten through `ON CONFLICT (id)`.
+        let existing: Option<(String, String)> = sqlx::query_as(
+            "SELECT tenant_id, organization_id FROM commerce_payment_notify_domain WHERE id = CAST($1 AS TEXT) LIMIT 1",
+        )
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| store_error("failed to authorize notify domain update", error))?;
+        if let Some((tenant_id, organization_id)) = existing {
+            if tenant_id != command.tenant_id || organization_id != organization_bind {
+                return Err(CommerceServiceError::not_found(
+                    "payment notify domain was not found",
+                ));
+            }
+        }
+    }
 
     if command.is_default {
         sqlx::query(
@@ -251,14 +288,14 @@ pub async fn upsert_notify_domain_postgres(
             UPDATE commerce_payment_notify_domain
             SET is_default = FALSE, updated_at = CURRENT_TIMESTAMP
             WHERE tenant_id = CAST($1 AS TEXT)
-              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+              AND organization_id = CAST($2 AS TEXT)
               AND is_default
               AND id <> CAST($3 AS TEXT)
               AND deleted_at IS NULL
             "#,
         )
         .bind(&command.tenant_id)
-        .bind(command.organization_id.as_deref().unwrap_or("0"))
+        .bind(&organization_bind)
         .bind(&id)
         .execute(&mut *tx)
         .await
@@ -282,6 +319,8 @@ pub async fn upsert_notify_domain_postgres(
             version = commerce_payment_notify_domain.version + 1,
             updated_at = CURRENT_TIMESTAMP,
             deleted_at = NULL
+        WHERE commerce_payment_notify_domain.tenant_id = EXCLUDED.tenant_id
+          AND commerce_payment_notify_domain.organization_id = EXCLUDED.organization_id
         RETURNING id, tenant_id, organization_id, protocol, hostname, port,
                   is_default, status, sort_order
         "#,
@@ -323,13 +362,15 @@ pub async fn upsert_notify_domain_postgres(
     tx.commit()
         .await
         .map_err(|error| store_error("failed to commit notify domain transaction", error))?;
-    load_notify_domain_by_id_postgres(pool, &command.tenant_id, &id).await
+    load_notify_domain_by_id_postgres(pool, &command.tenant_id, &organization_bind, &id).await
 }
 
-/// Soft-deletes a notify domain.
+/// Soft-deletes a notify domain inside the caller's resolved tenant and
+/// organization scope.
 pub async fn delete_notify_domain_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
+    organization_id: &str,
     domain_id: &str,
 ) -> Result<(), CommerceServiceError> {
     let result = sqlx::query(
@@ -339,11 +380,13 @@ pub async fn delete_notify_domain_postgres(
             is_default = FALSE
         WHERE id = CAST($1 AS TEXT)
           AND tenant_id = CAST($2 AS TEXT)
+          AND organization_id = CAST($3 AS TEXT)
           AND deleted_at IS NULL
         "#,
     )
     .bind(domain_id)
     .bind(tenant_id)
+    .bind(organization_id.trim())
     .execute(pool)
     .await
     .map_err(|error| store_error("failed to delete notify domain", error))?;
@@ -358,6 +401,7 @@ pub async fn delete_notify_domain_postgres(
 async fn load_notify_domain_by_id_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
+    organization_id: &str,
     domain_id: &str,
 ) -> Result<NotifyDomainView, CommerceServiceError> {
     let row = sqlx::query(
@@ -367,12 +411,14 @@ async fn load_notify_domain_by_id_postgres(
         FROM commerce_payment_notify_domain
         WHERE id = CAST($1 AS TEXT)
           AND tenant_id = CAST($2 AS TEXT)
+          AND organization_id = CAST($3 AS TEXT)
           AND deleted_at IS NULL
         LIMIT 1
         "#,
     )
     .bind(domain_id)
     .bind(tenant_id)
+    .bind(organization_id.trim())
     .fetch_optional(pool)
     .await
     .map_err(|error| store_error("failed to load notify domain", error))?

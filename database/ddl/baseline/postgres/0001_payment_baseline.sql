@@ -1817,8 +1817,8 @@ CREATE TABLE IF NOT EXISTS commerce_payment_reconciliation_mismatch (
                             CHECK (local_status IS NULL OR local_status IN ('created', 'pending', 'processing', 'succeeded', 'failed', 'canceled', 'closed')),
     provider_status         TEXT NULL
                             CHECK (provider_status IS NULL OR provider_status IN ('pending', 'succeeded', 'failed', 'canceled', 'missing')),
-    local_amount            NUMERIC(18,2) NOT NULL DEFAULT 0,
-    provider_amount         NUMERIC(18,2) NULL,
+    local_amount            BIGINT NOT NULL DEFAULT 0,
+    provider_amount         BIGINT NULL,
     currency_code           TEXT NOT NULL DEFAULT 'CNY',
     created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -1883,7 +1883,7 @@ CREATE TABLE IF NOT EXISTS commerce_payment_event (
     provider_code           TEXT NULL,
     provider_transaction_id TEXT NULL,
     out_trade_no            TEXT NULL,
-    amount                  NUMERIC(18,2) NOT NULL,
+    amount                  BIGINT NOT NULL,
     currency_code           TEXT NOT NULL,
     source                  TEXT NOT NULL
                             CHECK (source IN (

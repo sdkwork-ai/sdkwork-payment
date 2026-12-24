@@ -81,6 +81,7 @@ pub use owner_order_provider_close::{
 };
 pub use payment_attempt_context::{
     load_payment_attempt_provider_context_by_id_postgres,
+    load_payment_attempt_provider_context_by_id_scoped_postgres,
     load_payment_attempt_provider_context_postgres,
     load_webhook_attempt_context_by_out_trade_no_postgres, persist_attempt_enrichment_postgres,
     PaymentAttemptProviderContext, PaymentWebhookAttemptContext, WebhookAttemptContext,

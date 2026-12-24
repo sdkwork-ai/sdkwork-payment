@@ -102,6 +102,9 @@ __pycache__/
 .tmp-*
 .tmp_*
 
+# Stray zero-byte artifact from a broken shell redirect (never commit)
+/*head -40
+
 # ---- auto-audited: local artifacts that must never be committed ----
 *.key
 *.pem
