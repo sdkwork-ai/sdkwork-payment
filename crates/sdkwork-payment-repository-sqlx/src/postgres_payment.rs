@@ -2,7 +2,7 @@ use crate::payment_event::{
     insert_payment_event, PaymentEvent, PAYMENT_EVENT_SOURCE_OWNER_CHECKOUT,
     PAYMENT_EVENT_TYPE_ATTEMPT_CANCELED,
 };
-use crate::shared::current_timestamp_string;
+use crate::shared::{concrete_organization_scope, current_timestamp_string};
 use sdkwork_contract_service::{CommerceMoney, CommercePaymentStatus, CommerceServiceError};
 use sdkwork_payment_service::{
     ClosePaymentRecordCommand, PaymentRecordDetailQuery, PaymentRecordItem, PaymentRecordListPage,
@@ -189,17 +189,18 @@ impl PostgresCommercePaymentRecordStore {
         &self,
         query: PaymentRecordListQuery,
     ) -> Result<PaymentRecordListPage, CommerceServiceError> {
+        let organization_id = concrete_organization_scope(query.organization_id.as_deref());
         let sql = format!(
             "{LIST_PAYMENT_RECORDS}{PAYMENT_INTENT_JOIN}{PAYMENT_ATTEMPT_JOIN}
 WHERE o.tenant_id = CAST($1 AS TEXT)
-  AND ((o.organization_id = CAST($2 AS TEXT)) OR (o.organization_id = '0' AND $2 IS NULL))
+  AND o.organization_id = CAST($2 AS TEXT)
   AND o.owner_user_id = CAST($3 AS TEXT)
 ORDER BY COALESCE(pa.paid_at, pa.created_at, o.paid_at, o.created_at) DESC NULLS LAST, o.id DESC
 LIMIT $4 OFFSET $5"
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&query.tenant_id)
-            .bind(query.organization_id.as_deref())
+            .bind(organization_id)
             .bind(&query.owner_user_id)
             .bind(query.limit)
             .bind(query.offset)
@@ -225,10 +226,11 @@ LIMIT $4 OFFSET $5"
         &self,
         query: PaymentRecordOrderListQuery,
     ) -> Result<PaymentRecordOrderListPage, CommerceServiceError> {
+        let organization_id = concrete_organization_scope(query.organization_id.as_deref());
         let sql = format!(
             "{LIST_PAYMENT_RECORDS_BY_ORDER}{PAYMENT_INTENT_JOIN}{PAYMENT_ATTEMPT_JOIN}
 WHERE o.tenant_id = CAST($1 AS TEXT)
-  AND ((o.organization_id = CAST($2 AS TEXT)) OR (o.organization_id = '0' AND $2 IS NULL))
+  AND o.organization_id = CAST($2 AS TEXT)
   AND o.owner_user_id = CAST($3 AS TEXT)
   AND o.id = CAST($4 AS TEXT)
 ORDER BY COALESCE(pa.paid_at, pa.created_at, o.paid_at, o.created_at) DESC NULLS LAST, o.id DESC
@@ -236,7 +238,7 @@ LIMIT $5 OFFSET $6"
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&query.tenant_id)
-            .bind(query.organization_id.as_deref())
+            .bind(organization_id)
             .bind(&query.owner_user_id)
             .bind(&query.order_id)
             .bind(query.limit)
@@ -262,17 +264,18 @@ LIMIT $5 OFFSET $6"
         &self,
         query: PaymentRecordDetailQuery,
     ) -> Result<PaymentRecordItem, CommerceServiceError> {
+        let organization_id = concrete_organization_scope(query.organization_id.as_deref());
         let sql = format!(
             "{RETRIEVE_PAYMENT_RECORD}{PAYMENT_INTENT_JOIN}{PAYMENT_ATTEMPT_JOIN}
 WHERE o.tenant_id = CAST($1 AS TEXT)
-  AND ((o.organization_id = CAST($2 AS TEXT)) OR (o.organization_id = '0' AND $2 IS NULL))
+  AND o.organization_id = CAST($2 AS TEXT)
   AND o.owner_user_id = CAST($3 AS TEXT)
   AND (pa.id = CAST($4 AS TEXT) OR pi.id = CAST($4 AS TEXT) OR o.id = CAST($4 AS TEXT))
 LIMIT 1"
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&query.tenant_id)
-            .bind(query.organization_id.as_deref())
+            .bind(organization_id)
             .bind(&query.owner_user_id)
             .bind(&query.payment_id)
             .fetch_optional(&self.pool)
@@ -290,17 +293,18 @@ LIMIT 1"
         &self,
         query: PaymentRecordOutTradeNoQuery,
     ) -> Result<PaymentRecordItem, CommerceServiceError> {
+        let organization_id = concrete_organization_scope(query.organization_id.as_deref());
         let sql = format!(
             "{RETRIEVE_PAYMENT_RECORD_BY_OUT_TRADE_NO}{PAYMENT_INTENT_JOIN}{PAYMENT_ATTEMPT_JOIN}
 WHERE o.tenant_id = CAST($1 AS TEXT)
-  AND ((o.organization_id = CAST($2 AS TEXT)) OR (o.organization_id = '0' AND $2 IS NULL))
+  AND o.organization_id = CAST($2 AS TEXT)
   AND o.owner_user_id = CAST($3 AS TEXT)
   AND COALESCE(NULLIF(pa.out_trade_no, ''), NULLIF(o.order_no, '')) = CAST($4 AS TEXT)
 LIMIT 1"
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&query.tenant_id)
-            .bind(query.organization_id.as_deref())
+            .bind(organization_id)
             .bind(&query.owner_user_id)
             .bind(&query.out_trade_no)
             .fetch_optional(&self.pool)
@@ -320,16 +324,17 @@ LIMIT 1"
         &self,
         query: PaymentRecordStatisticsQuery,
     ) -> Result<PaymentRecordStatistics, CommerceServiceError> {
+        let organization_id = concrete_organization_scope(query.organization_id.as_deref());
         let sql = format!(
             "{FETCH_PAYMENT_STATISTICS}{PAYMENT_INTENT_JOIN}{PAYMENT_ATTEMPT_JOIN}
 WHERE o.tenant_id = CAST($1 AS TEXT)
-  AND ((o.organization_id = CAST($2 AS TEXT)) OR (o.organization_id = '0' AND $2 IS NULL))
+  AND o.organization_id = CAST($2 AS TEXT)
   AND o.owner_user_id = CAST($3 AS TEXT)
 ) stats"
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&query.tenant_id)
-            .bind(query.organization_id.as_deref())
+            .bind(organization_id)
             .bind(&query.owner_user_id)
             .fetch_optional(&self.pool)
             .await

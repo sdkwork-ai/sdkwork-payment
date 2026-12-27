@@ -10,7 +10,9 @@ use sdkwork_contract_service::CommerceServiceError;
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row};
 
-use crate::shared::{current_timestamp_string, organization_scope_bind, store_error};
+use crate::shared::{
+    concrete_organization_scope, current_timestamp_string, store_error,
+};
 
 pub const PAYMENT_EVENT_TYPE_INTENT_CREATED: &str = "intent_created";
 pub const PAYMENT_EVENT_TYPE_ATTEMPT_CREATED: &str = "attempt_created";
@@ -69,8 +71,7 @@ pub async fn insert_payment_event(
 ) -> Result<(), CommerceServiceError> {
     let payload_json = event.payload.to_string();
     validate_payment_event_payload_size(&payload_json)?;
-    let organization_id = organization_scope_bind(&event.organization_id.map(str::to_owned))
-        .unwrap_or_else(|| "0".to_owned());
+    let organization_id = concrete_organization_scope(event.organization_id);
     let created_at = current_timestamp_string();
     sqlx::query(
         r#"
@@ -86,7 +87,7 @@ pub async fn insert_payment_event(
     )
     .bind(crate::entity_identity::next_snowflake_id())
     .bind(event.tenant_id)
-    .bind(&organization_id)
+    .bind(organization_id)
     .bind(event.payment_intent_id)
     .bind(event.payment_attempt_id)
     .bind(event.refund_id)
@@ -156,6 +157,7 @@ pub async fn list_payment_events_for_intent_postgres(
     limit: i64,
     offset: i64,
 ) -> Result<Option<PaymentEventPage>, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(organization_id);
     let intent_exists = sqlx::query_scalar::<_, bool>(
         r#"
         SELECT EXISTS (
@@ -163,14 +165,13 @@ pub async fn list_payment_events_for_intent_postgres(
             FROM commerce_payment_intent
             WHERE id = CAST($1 AS TEXT)
               AND tenant_id = CAST($2 AS TEXT)
-              AND ((organization_id = CAST($3 AS TEXT)) OR (organization_id = '0' AND $4 IS NULL))
+              AND organization_id = CAST($3 AS TEXT)
               AND deleted_at IS NULL
         )
         "#,
     )
     .bind(payment_intent_id)
     .bind(tenant_id)
-    .bind(organization_id)
     .bind(organization_id)
     .fetch_one(pool)
     .await
@@ -189,14 +190,13 @@ pub async fn list_payment_events_for_intent_postgres(
         FROM commerce_payment_event
         WHERE tenant_id = CAST($1 AS TEXT)
           AND payment_intent_id = CAST($2 AS TEXT)
-          AND ((organization_id = CAST($3 AS TEXT)) OR (organization_id = '0' AND $4 IS NULL))
+          AND organization_id = CAST($3 AS TEXT)
         ORDER BY created_at ASC, id ASC
-        LIMIT $5 OFFSET $6
+        LIMIT $4 OFFSET $5
         "#,
     )
     .bind(tenant_id)
     .bind(payment_intent_id)
-    .bind(organization_id)
     .bind(organization_id)
     .bind(limit.clamp(1, 200))
     .bind(offset.max(0))

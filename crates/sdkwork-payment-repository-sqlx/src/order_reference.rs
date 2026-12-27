@@ -2,7 +2,9 @@
 //!
 //! Payment must not depend on `sdkwork-order` crates. These queries are foreign-key
 //! lookups only; order lifecycle mutations remain in the order capability.
-use crate::shared::{store_error, stored_money_minor, string_cell, StringCellRow};
+use crate::shared::{
+    concrete_organization_scope, store_error, stored_money_minor, string_cell, StringCellRow,
+};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use sdkwork_contract_service::{CommerceMoney, CommerceServiceError};
 use sdkwork_payment_service::OrderPaymentReferenceQuery;
@@ -13,6 +15,7 @@ pub(crate) async fn load_order_payment_reference_postgres(
     tx: &mut Transaction<'_, Postgres>,
     query: &OrderPaymentReferenceQuery,
 ) -> Result<Option<OrderPaymentReferenceSnapshot>, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(query.organization_id.as_deref());
     let row = sqlx::query(
         r#"
         SELECT
@@ -43,6 +46,7 @@ pub(crate) async fn load_order_payment_reference_postgres(
                     SELECT CAST(b.payable_amount AS TEXT)
                     FROM commerce_order_amount_breakdown b
                     WHERE b.tenant_id = o.tenant_id
+                      AND b.organization_id = o.organization_id
                       AND b.order_id = o.id
                       AND b.allocation_type = 'order_total'
                     LIMIT 1
@@ -52,13 +56,13 @@ pub(crate) async fn load_order_payment_reference_postgres(
         FROM commerce_order o
         WHERE o.id = CAST($1 AS TEXT)
           AND o.tenant_id = CAST($2 AS TEXT)
-          AND ((o.organization_id = CAST($3 AS TEXT)) OR (o.organization_id = '0' AND $3 IS NULL))
+          AND o.organization_id = CAST($3 AS TEXT)
           AND o.owner_user_id = CAST($4 AS TEXT)
         "#,
     )
     .bind(&query.order_id)
     .bind(&query.tenant_id)
-    .bind(query.organization_id.as_deref())
+    .bind(organization_id)
     .bind(&query.owner_user_id)
     .fetch_optional(&mut **tx)
     .await

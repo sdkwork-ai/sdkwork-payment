@@ -9,7 +9,9 @@ use crate::provider_account::{
     load_active_provider_account_postgres,
     load_provider_account_for_existing_payment_postgres,
 };
-use crate::shared::{current_timestamp_string, store_error, string_cell};
+use crate::shared::{
+    concrete_organization_scope, current_timestamp_string, store_error, string_cell,
+};
 use sdkwork_contract_service::{CommercePaymentStatus, CommerceServiceError};
 use sdkwork_payment_providers::{
     cancel_provider_payment, provider_registry_for_account, PaymentProviderRegistry,
@@ -54,12 +56,13 @@ pub async fn close_owner_order_provider_attempts_postgres(
     order_id: &str,
     excluded_attempt_id: Option<&str>,
 ) -> Result<(), CommerceServiceError> {
+    let organization_id = concrete_organization_scope(organization_id);
     let rows = sqlx::query(
         r#"
         SELECT id, payment_intent_id, organization_id
         FROM commerce_payment_attempt
         WHERE tenant_id = CAST($1 AS TEXT)
-          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+          AND organization_id = CAST($2 AS TEXT)
           AND owner_user_id = CAST($3 AS TEXT)
           AND order_id = CAST($4 AS TEXT)
           AND ($5::text IS NULL OR id <> CAST($5 AS TEXT))
@@ -89,7 +92,7 @@ pub async fn close_owner_order_provider_attempts_postgres(
         deployment_registry,
         credentials,
         tenant_id,
-        organization_id,
+        Some(organization_id),
         owner_user_id,
         attempts,
     )
@@ -143,16 +146,18 @@ async fn close_expired_owner_order_provider_attempts_postgres_scoped(
     owner_user_id: &str,
     order_id: Option<&str>,
 ) -> Result<(), CommerceServiceError> {
+    let organization_id = concrete_organization_scope(organization_id);
     let rows = sqlx::query(
         r#"
         SELECT pa.id, pa.payment_intent_id, pa.organization_id
         FROM commerce_payment_attempt pa
         INNER JOIN commerce_order o
           ON o.tenant_id = pa.tenant_id
+         AND o.organization_id = pa.organization_id
          AND o.id = pa.order_id
          AND o.owner_user_id = pa.owner_user_id
         WHERE pa.tenant_id = CAST($1 AS TEXT)
-          AND ((pa.organization_id = CAST($2 AS TEXT)) OR (pa.organization_id = '0' AND $2 IS NULL))
+          AND pa.organization_id = CAST($2 AS TEXT)
           AND pa.owner_user_id = CAST($3 AS TEXT)
           AND ($4::text IS NULL OR pa.order_id = CAST($4 AS TEXT))
           AND LOWER(COALESCE(pa.status, '')) IN ('created', 'pending', 'processing')
@@ -185,7 +190,7 @@ async fn close_expired_owner_order_provider_attempts_postgres_scoped(
         deployment_registry,
         credentials,
         tenant_id,
-        organization_id,
+        Some(organization_id),
         owner_user_id,
         attempts,
     )

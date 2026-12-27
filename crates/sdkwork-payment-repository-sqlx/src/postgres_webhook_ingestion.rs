@@ -469,7 +469,7 @@ pub(crate) async fn load_existing_webhook_event_postgres(
         provider_scoped_event_id,
         &provider_code,
         tenant_id,
-        organization_id,
+        Some(organization_id),
     )?;
     Ok(stored)
 }
@@ -751,15 +751,14 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
         SELECT id
         FROM commerce_order
         WHERE tenant_id = CAST($1 AS TEXT)
-          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-          AND owner_user_id = CAST($4 AS TEXT)
-          AND id = CAST($5 AS TEXT)
+          AND organization_id = CAST($2 AS TEXT)
+          AND owner_user_id = CAST($3 AS TEXT)
+          AND id = CAST($4 AS TEXT)
         FOR UPDATE
         "#,
     )
     .bind(&resolved_tenant_id)
-    .bind(resolved_organization_id.as_deref())
-    .bind(resolved_organization_id.as_deref())
+    .bind(resolved_organization_id)
     .bind(&owner_user_id)
     .bind(&order_id)
     .fetch_optional(&mut **tx)
@@ -777,7 +776,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
         WHERE provider_code = CAST($1 AS TEXT)
           AND out_trade_no = CAST($2 AS TEXT)
           AND tenant_id = CAST($3 AS TEXT)
-          AND ((organization_id = CAST($4 AS TEXT)) OR (organization_id = '0' AND $5 IS NULL))
+          AND organization_id = CAST($4 AS TEXT)
           AND deleted_at IS NULL
         ORDER BY id
         LIMIT 2
@@ -786,8 +785,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
     .bind(&identity.provider_code)
     .bind(&identity.out_trade_no)
     .bind(&resolved_tenant_id)
-    .bind(resolved_organization_id.as_deref())
-    .bind(resolved_organization_id.as_deref())
+    .bind(resolved_organization_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| store_error("failed to revalidate webhook identity", error))?;
@@ -812,17 +810,16 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
         FROM commerce_payment_intent
         WHERE id = CAST($1 AS TEXT)
           AND tenant_id = CAST($2 AS TEXT)
-          AND ((organization_id = CAST($3 AS TEXT)) OR (organization_id = '0' AND $4 IS NULL))
-          AND owner_user_id = CAST($5 AS TEXT)
-          AND order_id = CAST($6 AS TEXT)
+          AND organization_id = CAST($3 AS TEXT)
+          AND owner_user_id = CAST($4 AS TEXT)
+          AND order_id = CAST($5 AS TEXT)
           AND deleted_at IS NULL
         FOR UPDATE
         "#,
     )
     .bind(&payment_intent_id)
     .bind(&resolved_tenant_id)
-    .bind(resolved_organization_id.as_deref())
-    .bind(resolved_organization_id.as_deref())
+    .bind(resolved_organization_id)
     .bind(&owner_user_id)
     .bind(&order_id)
     .fetch_optional(&mut **tx)
@@ -843,9 +840,9 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
           AND provider_code = CAST($3 AS TEXT)
           AND out_trade_no = CAST($4 AS TEXT)
           AND tenant_id = CAST($5 AS TEXT)
-          AND ((organization_id = CAST($6 AS TEXT)) OR (organization_id = '0' AND $7 IS NULL))
-          AND owner_user_id = CAST($8 AS TEXT)
-          AND order_id = CAST($9 AS TEXT)
+          AND organization_id = CAST($6 AS TEXT)
+          AND owner_user_id = CAST($7 AS TEXT)
+          AND order_id = CAST($8 AS TEXT)
           AND deleted_at IS NULL
         FOR UPDATE
         "#,
@@ -855,8 +852,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
     .bind(&identity.provider_code)
     .bind(&identity.out_trade_no)
     .bind(&resolved_tenant_id)
-    .bind(resolved_organization_id.as_deref())
-    .bind(resolved_organization_id.as_deref())
+    .bind(resolved_organization_id)
     .bind(&owner_user_id)
     .bind(&order_id)
     .fetch_optional(&mut **tx)
@@ -876,16 +872,15 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
             SELECT id, out_trade_no, status
             FROM commerce_payment_attempt
             WHERE tenant_id = CAST($1 AS TEXT)
-              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-              AND order_id = CAST($4 AS TEXT)
+              AND organization_id = CAST($2 AS TEXT)
+              AND order_id = CAST($3 AS TEXT)
               AND deleted_at IS NULL
             ORDER BY id
             FOR UPDATE
             "#,
         )
         .bind(&resolved_tenant_id)
-        .bind(resolved_organization_id.as_deref())
-        .bind(resolved_organization_id.as_deref())
+        .bind(resolved_organization_id)
         .bind(&order_id)
         .fetch_all(&mut **tx)
         .await
@@ -916,7 +911,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
                 &mut *tx,
                 &PaymentEvent {
                     tenant_id: &resolved_tenant_id,
-                    organization_id: resolved_organization_id.as_deref(),
+                    organization_id: Some(resolved_organization_id),
                     payment_intent_id: &payment_intent_id,
                     payment_attempt_id: Some(&attempt_id),
                     refund_id: None,
@@ -974,7 +969,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
             SET status = $1, updated_at = $2::timestamptz
             WHERE id = CAST($3 AS TEXT)
               AND tenant_id = CAST($4 AS TEXT)
-              AND ((organization_id = CAST($5 AS TEXT)) OR (organization_id = '0' AND $6 IS NULL))
+              AND organization_id = CAST($5 AS TEXT)
               AND deleted_at IS NULL
             "#,
         )
@@ -982,8 +977,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
         .bind(now)
         .bind(&payment_intent_id)
         .bind(&resolved_tenant_id)
-        .bind(&resolved_organization_id)
-        .bind(&resolved_organization_id)
+        .bind(resolved_organization_id)
         .execute(&mut **tx)
         .await
         .map_err(|error| store_error("failed to update payment intent from webhook", error))?;
@@ -1013,7 +1007,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
             WHERE id = CAST($3 AS TEXT)
               AND payment_intent_id = CAST($4 AS TEXT)
               AND tenant_id = CAST($5 AS TEXT)
-              AND ((organization_id = CAST($6 AS TEXT)) OR (organization_id = '0' AND $7 IS NULL))
+              AND organization_id = CAST($6 AS TEXT)
               AND deleted_at IS NULL
             "#,
         )
@@ -1022,8 +1016,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
         .bind(&attempt_id)
         .bind(&payment_intent_id)
         .bind(&resolved_tenant_id)
-        .bind(&resolved_organization_id)
-        .bind(&resolved_organization_id)
+        .bind(resolved_organization_id)
         .execute(&mut **tx)
         .await
         .map_err(|error| store_error("failed to update payment attempt from webhook", error))?;
@@ -1043,7 +1036,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
                 &mut *tx,
                 &PaymentEvent {
                     tenant_id: &resolved_tenant_id,
-                    organization_id: resolved_organization_id.as_deref(),
+                    organization_id: Some(resolved_organization_id),
                     payment_intent_id: &payment_intent_id,
                     payment_attempt_id: Some(&attempt_id),
                     refund_id: None,

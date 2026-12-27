@@ -21,7 +21,7 @@ use sdkwork_payment_service::{
 use sqlx::{Pool, Postgres, Row};
 
 use crate::admin_audit::{record_admin_audit_event_in_transaction, AdminAuditEvent};
-use crate::shared::store_error;
+use crate::shared::{concrete_organization_scope, store_error};
 
 /// A `running` reconciliation run whose heartbeat is older than this may be
 /// re-claimed: the previous executor is presumed dead.
@@ -118,10 +118,7 @@ pub async fn claim_reconciliation_run_postgres(
     run_id: &str,
     stale_after_seconds: i64,
 ) -> Result<ReconciliationClaimOutcome, CommerceServiceError> {
-    let organization_scope = organization_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("0");
+    let organization_scope = concrete_organization_scope(organization_id);
     let mut transaction = pool
         .begin()
         .await
@@ -138,14 +135,14 @@ pub async fn claim_reconciliation_run_postgres(
         FROM commerce_payment_reconciliation_run
         WHERE id = CAST($1 AS TEXT)
           AND tenant_id = CAST($2 AS TEXT)
-          AND (organization_id = CAST($3 AS TEXT) OR (organization_id = '0' AND $3::text IS NULL))
+          AND organization_id = CAST($3 AS TEXT)
           AND deleted_at IS NULL
         FOR UPDATE SKIP LOCKED
         "#,
     )
     .bind(run_id)
     .bind(tenant_id)
-    .bind(organization_id)
+    .bind(organization_scope)
     .bind(stale_after_seconds as f64)
     .fetch_optional(&mut *transaction)
     .await
@@ -222,13 +219,14 @@ async fn reconciliation_claim_miss(
     organization_id: Option<&str>,
     run_id: &str,
 ) -> Result<ReconciliationClaimOutcome, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(organization_id);
     let row = sqlx::query(
         r#"
         SELECT status
         FROM commerce_payment_reconciliation_run
         WHERE id = CAST($1 AS TEXT)
           AND tenant_id = CAST($2 AS TEXT)
-          AND (organization_id = CAST($3 AS TEXT) OR (organization_id = '0' AND $3::text IS NULL))
+          AND organization_id = CAST($3 AS TEXT)
           AND deleted_at IS NULL
         LIMIT 1
         "#,
@@ -254,6 +252,7 @@ pub async fn load_reconciliation_run_postgres(
     organization_id: Option<&str>,
     run_id: &str,
 ) -> Result<Option<ReconciliationRunRecord>, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(organization_id);
     let row = sqlx::query(
         r#"
         SELECT id, run_no, provider_code, provider_account_id, reconciliation_type,
@@ -269,7 +268,7 @@ pub async fn load_reconciliation_run_postgres(
         FROM commerce_payment_reconciliation_run
         WHERE id = CAST($1 AS TEXT)
           AND tenant_id = CAST($2 AS TEXT)
-          AND (organization_id = CAST($3 AS TEXT) OR (organization_id = '0' AND $3::text IS NULL))
+          AND organization_id = CAST($3 AS TEXT)
           AND deleted_at IS NULL
         LIMIT 1
         "#,
@@ -290,6 +289,7 @@ pub async fn list_reconciliation_mismatches_postgres(
     organization_id: Option<&str>,
     run_id: &str,
 ) -> Result<Vec<ReconciliationMismatchRecord>, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(organization_id);
     let rows = sqlx::query(
         r#"
         SELECT m.id, m.run_id, m.payment_intent_id, m.payment_attempt_id, m.provider_code,
@@ -303,17 +303,18 @@ pub async fn list_reconciliation_mismatches_postgres(
         JOIN commerce_payment_reconciliation_run r
           ON r.id = m.run_id
          AND r.tenant_id = m.tenant_id
+         AND r.organization_id = m.organization_id
         WHERE m.tenant_id = CAST($1 AS TEXT)
-          AND m.run_id = CAST($2 AS TEXT)
-          AND (r.organization_id = CAST($3 AS TEXT) OR (r.organization_id = '0' AND $3::text IS NULL))
+          AND m.organization_id = CAST($2 AS TEXT)
+          AND m.run_id = CAST($3 AS TEXT)
           AND r.deleted_at IS NULL
         ORDER BY m.created_at ASC, m.id ASC
         LIMIT $4
         "#,
     )
     .bind(tenant_id)
-    .bind(run_id)
     .bind(organization_id)
+    .bind(run_id)
     .bind(RECONCILIATION_MISMATCH_DETAIL_LIMIT)
     .fetch_all(pool)
     .await
@@ -343,6 +344,7 @@ pub async fn load_reconciliation_attempt_page_postgres(
     cursor: Option<&str>,
     limit: usize,
 ) -> Result<ReconciliationAttemptPage, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(organization_id);
     let limit = limit.clamp(1, 200) as i64;
     let rows = sqlx::query(
         r#"
@@ -352,7 +354,7 @@ pub async fn load_reconciliation_attempt_page_postgres(
                pa.currency_code, pa.provider_account_id, pa.provider_app_id
         FROM commerce_payment_attempt pa
         WHERE pa.tenant_id = CAST($1 AS TEXT)
-          AND (pa.organization_id = CAST($2 AS TEXT) OR (pa.organization_id = '0' AND $2::text IS NULL))
+          AND pa.organization_id = CAST($2 AS TEXT)
           AND LOWER(pa.provider_code) = LOWER(CAST($3 AS TEXT))
           AND pa.created_at >= CAST($4 AS TIMESTAMPTZ)
           AND pa.created_at <= CAST($5 AS TIMESTAMPTZ)
