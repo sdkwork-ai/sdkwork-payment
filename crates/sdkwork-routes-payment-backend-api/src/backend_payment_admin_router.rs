@@ -1595,12 +1595,12 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             }
             // `commerce_payment_channel.provider_code` is NOT NULL and the
             // channel API does not carry it; the channel inherits the code of
-            // its bound provider account. The account lookup stays inside the
-            // resolved organization scope, with platform configuration (`"0"`)
-            // accepted only as the declared read-only payment configuration
-            // tier for an organization login.
+            // its bound provider account. An admin write may only reference a
+            // provider account in the caller's exact organization scope; the
+            // read-only tenant-global configuration fallback never grants
+            // write or reference authorization.
             let provider_code = sqlx::query_scalar::<_, String>(
-                "SELECT provider_code FROM commerce_payment_provider_account WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND (organization_id = CAST($3 AS TEXT) OR (organization_id = '0' AND CAST($3 AS TEXT) <> '0')) AND deleted_at IS NULL",
+                "SELECT provider_code FROM commerce_payment_provider_account WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT) AND deleted_at IS NULL",
             )
             .bind(&payload.provider_account_id)
             .bind(&payload.tenant_id)
@@ -1620,7 +1620,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             let method_id = payload.method_id.trim();
             if !method_id.is_empty() {
                 let method_owned = sqlx::query_scalar::<_, i64>(
-                    "SELECT 1::bigint FROM commerce_payment_method WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND (organization_id = CAST($3 AS TEXT) OR (organization_id = '0' AND CAST($3 AS TEXT) <> '0')) AND deleted_at IS NULL LIMIT 1",
+                    "SELECT 1::bigint FROM commerce_payment_method WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT) AND deleted_at IS NULL LIMIT 1",
                 )
                 .bind(method_id)
                 .bind(&payload.tenant_id)
@@ -1924,7 +1924,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
             // (tenant, organization, rule_no) upsert would target a rule_no that
             // does not exist yet and then collide on the primary key.
             let channel_owned = sqlx::query_scalar::<_, i64>(
-                "SELECT 1::bigint FROM commerce_payment_channel WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND (organization_id = CAST($3 AS TEXT) OR (organization_id = '0' AND CAST($3 AS TEXT) <> '0')) AND deleted_at IS NULL LIMIT 1",
+                "SELECT 1::bigint FROM commerce_payment_channel WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT) AND deleted_at IS NULL LIMIT 1",
             )
             .bind(&payload.channel_id)
             .bind(&payload.tenant_id)
