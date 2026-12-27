@@ -473,6 +473,19 @@ pub(crate) fn organization_scope_bind(organization_id: &Option<String>) -> Optio
     )
 }
 
+/// Resolves the concrete non-null payment organization scope used by SQL
+/// predicates. A missing/blank scope maps to the tenant-global sentinel `"0"`
+/// only after the login boundary has proven tenant scope; an organization login
+/// must already have failed closed on a missing scope. SQL must bind this
+/// concrete string and compare `organization_id = CAST($n AS TEXT)`, never an
+/// optional `$n IS NULL` widening branch (PAYMENT_SCOPE_SPEC §1/§5).
+pub(crate) fn concrete_organization_scope<'a>(organization_id: Option<&'a str>) -> &'a str {
+    organization_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("0")
+}
+
 pub(crate) fn string_cell<R: StringCellRow>(row: &R, column: &str) -> String {
     row.string_cell(column)
 }

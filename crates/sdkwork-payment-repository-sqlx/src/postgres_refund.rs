@@ -16,11 +16,11 @@ use crate::payment_event::{
     insert_payment_event,
 };
 use crate::shared::{
-    current_timestamp_string, ensure_refund_currency_matches,
+    concrete_organization_scope, current_timestamp_string, ensure_refund_currency_matches,
     ensure_refund_idempotency_replay_matches,
     ensure_refund_requester_idempotency_replay_matches, money_to_minor_units,
-    organization_scope_bind, resolve_refund_amount, stable_storage_id, store_error,
-    stored_money_minor, validate_refund_bounds,
+    resolve_refund_amount, stable_storage_id, store_error, stored_money_minor,
+    validate_refund_bounds,
 };
 
 /// Actor attribution for a refund mutation performed by a privileged admin
@@ -101,19 +101,20 @@ impl PostgresCommerceRefundStore {
             .begin()
             .await
             .map_err(|error| store_error("failed to begin refund transaction", error))?;
+        let organization_id = concrete_organization_scope(command.organization_id.as_deref());
 
         sqlx::query(
             r#"
             SELECT id
             FROM commerce_order
             WHERE tenant_id = CAST($1 AS TEXT)
-              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+              AND organization_id = CAST($2 AS TEXT)
               AND id = CAST($3 AS TEXT)
             FOR UPDATE
             "#,
         )
         .bind(&command.tenant_id)
-        .bind(&command.organization_id)
+        .bind(organization_id)
         .bind(&command.order_id)
         .fetch_optional(&mut *tx)
         .await
@@ -121,7 +122,7 @@ impl PostgresCommerceRefundStore {
 
         let reference_query = OrderPaymentReferenceQuery::new(
             &command.tenant_id,
-            command.organization_id.as_deref(),
+            Some(organization_id),
             &command.owner_user_id,
             &command.order_id,
         )?;
@@ -139,7 +140,7 @@ impl PostgresCommerceRefundStore {
         ensure_order_entitlement_refund_supported(
             &mut tx,
             &command.tenant_id,
-            command.organization_id.as_deref(),
+            organization_id,
             &command.order_id,
             dedicated_evidence.as_ref(),
         )
@@ -173,7 +174,7 @@ impl PostgresCommerceRefundStore {
         let already_refunded_minor = sum_reserved_refund_amount_in_tx(
             &mut tx,
             &command.tenant_id,
-            command.organization_id.as_deref(),
+            organization_id,
             &command.order_id,
             &paid_currency_code,
             None,
@@ -204,7 +205,7 @@ impl PostgresCommerceRefundStore {
         )
         .bind(&refund_id)
         .bind(&command.tenant_id)
-        .bind(organization_scope_bind(&command.organization_id))
+        .bind(organization_id)
         .bind(&command.order_id)
         .bind(&payment_attempt_id)
         .bind(&refund_no)
@@ -238,7 +239,7 @@ impl PostgresCommerceRefundStore {
         insert_refund_event(
             &mut tx,
             &command.tenant_id,
-            command.organization_id.as_deref(),
+            Some(organization_id),
             &refund_id,
             "created",
             None,
@@ -255,7 +256,7 @@ impl PostgresCommerceRefundStore {
             &mut tx,
             &PaymentEvent {
                 tenant_id: &command.tenant_id,
-                organization_id: command.organization_id.as_deref(),
+                organization_id: Some(organization_id),
                 payment_intent_id: &payment_attempt.payment_intent_id,
                 payment_attempt_id: Some(&payment_attempt_id),
                 refund_id: Some(&refund_id),
@@ -290,7 +291,7 @@ impl PostgresCommerceRefundStore {
                 &mut tx,
                 &AdminAuditEvent {
                     tenant_id: &command.tenant_id,
-                    organization_id: command.organization_id.as_deref(),
+                    organization_id: Some(organization_id),
                     actor_user_id: audit.actor_user_id,
                     action: audit.action,
                     resource_type: "payment_refund",
@@ -330,6 +331,7 @@ impl PostgresCommerceRefundStore {
         &self,
         query: RefundListQuery,
     ) -> Result<RefundListPage, CommerceServiceError> {
+        let organization_id = concrete_organization_scope(query.organization_id.as_deref());
         let mut sql = String::from(
             r#"
             SELECT r.id, r.refund_no, r.order_id, r.payment_attempt_id,
@@ -338,24 +340,24 @@ impl PostgresCommerceRefundStore {
             FROM commerce_refund r
             INNER JOIN commerce_order o
                 ON o.tenant_id = r.tenant_id
+               AND o.organization_id = r.organization_id
                AND o.id = r.order_id
             WHERE r.tenant_id = CAST($1 AS TEXT)
-              AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $3 IS NULL))
-              AND o.owner_user_id = CAST($4 AS TEXT)
+              AND r.organization_id = CAST($2 AS TEXT)
+              AND o.owner_user_id = CAST($3 AS TEXT)
               AND r.deleted_at IS NULL
             "#,
         );
         if query.status.is_some() {
-            sql.push_str(" AND r.status = CAST($5 AS TEXT)");
-            sql.push_str(" ORDER BY r.created_at DESC, r.id DESC LIMIT $6 OFFSET $7");
-        } else {
+            sql.push_str(" AND r.status = CAST($4 AS TEXT)");
             sql.push_str(" ORDER BY r.created_at DESC, r.id DESC LIMIT $5 OFFSET $6");
+        } else {
+            sql.push_str(" ORDER BY r.created_at DESC, r.id DESC LIMIT $4 OFFSET $5");
         }
 
         let mut db_query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&query.tenant_id)
-            .bind(query.organization_id.as_deref())
-            .bind(query.organization_id.as_deref())
+            .bind(organization_id)
             .bind(&query.owner_user_id);
         if let Some(status) = query.status.as_deref() {
             db_query = db_query.bind(status);
@@ -383,6 +385,7 @@ impl PostgresCommerceRefundStore {
         &self,
         query: RefundDetailQuery,
     ) -> Result<Option<RefundView>, CommerceServiceError> {
+        let organization_id = concrete_organization_scope(query.organization_id.as_deref());
         let row = sqlx::query(
             r#"
             SELECT r.id, r.refund_no, r.order_id, r.payment_attempt_id,
@@ -390,18 +393,18 @@ impl PostgresCommerceRefundStore {
             FROM commerce_refund r
             INNER JOIN commerce_order o
                 ON o.tenant_id = r.tenant_id
+               AND o.organization_id = r.organization_id
                AND o.id = r.order_id
             WHERE r.tenant_id = CAST($1 AS TEXT)
-              AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $3 IS NULL))
-              AND o.owner_user_id = CAST($4 AS TEXT)
-              AND r.id = CAST($5 AS TEXT)
+              AND r.organization_id = CAST($2 AS TEXT)
+              AND o.owner_user_id = CAST($3 AS TEXT)
+              AND r.id = CAST($4 AS TEXT)
               AND r.deleted_at IS NULL
             LIMIT 1
            "#,
         )
         .bind(&query.tenant_id)
-        .bind(query.organization_id.as_deref())
-        .bind(query.organization_id.as_deref())
+        .bind(organization_id)
         .bind(&query.owner_user_id)
         .bind(&query.refund_id)
         .fetch_optional(self.pool())
@@ -524,6 +527,7 @@ impl PostgresCommerceRefundStore {
         terminal_status: &'static str,
         audit: Option<&RefundAdminAudit<'_>>,
     ) -> Result<RefundView, CommerceServiceError> {
+        let organization_id = concrete_organization_scope(organization_id);
         let now = current_timestamp_string();
         let mut tx =
             self.pool.begin().await.map_err(|error| {
@@ -538,17 +542,17 @@ impl PostgresCommerceRefundStore {
             LEFT JOIN commerce_payment_attempt a
               ON a.id = r.payment_attempt_id
              AND a.tenant_id = r.tenant_id
+             AND a.organization_id = r.organization_id
              AND a.deleted_at IS NULL
             WHERE r.tenant_id = CAST($1 AS TEXT)
-              AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $3 IS NULL))
-              AND r.id = CAST($4 AS TEXT)
+              AND r.organization_id = CAST($2 AS TEXT)
+              AND r.id = CAST($3 AS TEXT)
               AND r.deleted_at IS NULL
             LIMIT 1
             FOR UPDATE OF r
             "#,
         )
         .bind(tenant_id)
-        .bind(organization_id)
         .bind(organization_id)
         .bind(refund_id)
         .fetch_optional(&mut *tx)
@@ -577,8 +581,8 @@ impl PostgresCommerceRefundStore {
             UPDATE commerce_refund
             SET status = $1, updated_at = $2::timestamptz, version = version + 1
             WHERE tenant_id = CAST($3 AS TEXT)
-              AND ((organization_id = CAST($4 AS TEXT)) OR (organization_id = '0' AND $5 IS NULL))
-              AND id = CAST($6 AS TEXT)
+              AND organization_id = CAST($4 AS TEXT)
+              AND id = CAST($5 AS TEXT)
               AND status IN ('submitted', 'processing')
               AND deleted_at IS NULL
             "#,
@@ -586,7 +590,6 @@ impl PostgresCommerceRefundStore {
         .bind(terminal_status)
         .bind(&now)
         .bind(tenant_id)
-        .bind(organization_id)
         .bind(organization_id)
         .bind(refund_id)
         .execute(&mut *tx)
@@ -600,7 +603,7 @@ impl PostgresCommerceRefundStore {
         insert_refund_event(
             &mut tx,
             tenant_id,
-            organization_id,
+            Some(organization_id),
             refund_id,
             terminal_status,
             Some(&current_status),
@@ -621,7 +624,7 @@ impl PostgresCommerceRefundStore {
             &mut tx,
             &PaymentEvent {
                 tenant_id,
-                organization_id,
+                organization_id: Some(organization_id),
                 payment_intent_id: &payment_intent_id,
                 payment_attempt_id: Some(&payment_attempt_id),
                 refund_id: Some(refund_id),
@@ -652,7 +655,7 @@ impl PostgresCommerceRefundStore {
                 &mut tx,
                 &AdminAuditEvent {
                     tenant_id,
-                    organization_id,
+                    organization_id: Some(organization_id),
                     actor_user_id: audit.actor_user_id,
                     action: audit.action,
                     resource_type: "payment_refund",
@@ -741,6 +744,7 @@ impl PostgresCommerceRefundStore {
         idempotency_key: &str,
         audit: Option<&RefundAdminAudit<'_>>,
     ) -> Result<RefundView, CommerceServiceError> {
+        let organization_id = concrete_organization_scope(organization_id);
         let now = current_timestamp_string();
         let mut tx =
             self.pool.begin().await.map_err(|error| {
@@ -756,17 +760,17 @@ impl PostgresCommerceRefundStore {
             LEFT JOIN commerce_payment_attempt a
               ON a.id = r.payment_attempt_id
              AND a.tenant_id = r.tenant_id
+             AND a.organization_id = r.organization_id
              AND a.deleted_at IS NULL
             WHERE r.tenant_id = CAST($1 AS TEXT)
-              AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $3 IS NULL))
-              AND r.id = CAST($4 AS TEXT)
+              AND r.organization_id = CAST($2 AS TEXT)
+              AND r.id = CAST($3 AS TEXT)
               AND r.deleted_at IS NULL
             LIMIT 1
             FOR UPDATE OF r
             "#,
         )
         .bind(tenant_id)
-        .bind(organization_id)
         .bind(organization_id)
         .bind(refund_id)
         .fetch_optional(&mut *tx)
@@ -848,14 +852,13 @@ impl PostgresCommerceRefundStore {
             UPDATE commerce_refund
             SET status = 'processing', updated_at = $1::timestamptz, version = version + 1
             WHERE tenant_id = CAST($2 AS TEXT)
-              AND ((organization_id = CAST($3 AS TEXT)) OR (organization_id = '0' AND $4 IS NULL))
-              AND id = CAST($5 AS TEXT)
+              AND organization_id = CAST($3 AS TEXT)
+              AND id = CAST($4 AS TEXT)
               AND status IN ('submitted', 'failed')
             "#,
         )
         .bind(&now)
         .bind(tenant_id)
-        .bind(organization_id)
         .bind(organization_id)
         .bind(refund_id)
         .execute(&mut *tx)
@@ -874,7 +877,7 @@ impl PostgresCommerceRefundStore {
         insert_refund_event(
             &mut tx,
             tenant_id,
-            organization_id,
+            Some(organization_id),
             refund_id,
             "status_changed",
             Some(&current_status),
@@ -890,7 +893,7 @@ impl PostgresCommerceRefundStore {
             &mut tx,
             &PaymentEvent {
                 tenant_id,
-                organization_id,
+                organization_id: Some(organization_id),
                 payment_intent_id: &payment_intent_id,
                 payment_attempt_id: Some(&payment_attempt_id),
                 refund_id: Some(refund_id),
@@ -921,7 +924,7 @@ impl PostgresCommerceRefundStore {
                 &mut tx,
                 &AdminAuditEvent {
                     tenant_id,
-                    organization_id,
+                    organization_id: Some(organization_id),
                     actor_user_id: audit.actor_user_id,
                     action: audit.action,
                     resource_type: "payment_refund",
@@ -990,7 +993,7 @@ fn dedicated_seat_shrink_evidence_from_command<'a>(
 async fn ensure_order_entitlement_refund_supported(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     order_id: &str,
     dedicated_evidence: Option<&DedicatedSeatShrinkRefundEvidence<'_>>,
 ) -> Result<(), CommerceServiceError> {
@@ -1011,7 +1014,7 @@ async fn ensure_order_entitlement_refund_supported(
           ON pa.tenant_id = o.tenant_id AND pa.organization_id = o.organization_id
          AND pa.order_id = o.id
         WHERE o.tenant_id = CAST($1 AS TEXT)
-          AND ((o.organization_id = CAST($2 AS TEXT)) OR (o.organization_id = '0' AND $2 IS NULL))
+          AND o.organization_id = CAST($2 AS TEXT)
           AND o.id = CAST($3 AS TEXT)
         "#,
     )
@@ -1039,7 +1042,7 @@ async fn ensure_order_entitlement_refund_supported(
 async fn ensure_dedicated_membership_seat_shrink_refund(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     evidence: &DedicatedSeatShrinkRefundEvidence<'_>,
 ) -> Result<(), CommerceServiceError> {
     let row = sqlx::query(
@@ -1086,9 +1089,10 @@ async fn ensure_dedicated_membership_seat_shrink_refund(
          AND o.id = r.membership_seat_refund_obligation_id
         JOIN commerce_membership_seat_refund_quote_line q
           ON q.tenant_id = o.tenant_id
+         AND q.organization_id = o.organization_id
          AND q.id = o.quote_line_id
         WHERE r.tenant_id = CAST($1 AS TEXT)
-          AND ((r.organization_id = CAST($2 AS TEXT)) OR (r.organization_id = '0' AND $2 IS NULL))
+          AND r.organization_id = CAST($2 AS TEXT)
           AND r.original_order_id = CAST($3 AS TEXT)
           AND r.request_no = CAST($4 AS TEXT)
           AND o.psp_idempotency_key = CAST($5 AS TEXT)
@@ -1216,7 +1220,7 @@ async fn ensure_dedicated_membership_seat_shrink_refund(
         SELECT COALESCE(SUM(amount), 0)::BIGINT
         FROM commerce_order_refund_request
         WHERE tenant_id = CAST($1 AS TEXT)
-          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+          AND organization_id = CAST($2 AS TEXT)
           AND original_order_id = CAST($3 AS TEXT)
           AND id <> CAST($4 AS TEXT)
           AND status NOT IN ('rejected', 'provider_refund_failed')
@@ -1235,7 +1239,7 @@ async fn ensure_dedicated_membership_seat_shrink_refund(
         SELECT COALESCE(SUM(amount_minor), 0)::BIGINT
         FROM commerce_membership_seat_refund_obligation
         WHERE tenant_id = CAST($1 AS TEXT)
-          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+          AND organization_id = CAST($2 AS TEXT)
           AND source_order_id = CAST($3 AS TEXT)
           AND id <> CAST($4 AS TEXT)
           AND status <> 'failed'
@@ -1265,13 +1269,14 @@ async fn find_succeeded_payment_attempt_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     command: &CreateOwnerRefundCommand,
 ) -> Result<Option<SucceededPaymentAttempt>, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(command.organization_id.as_deref());
     let row = sqlx::query(
         r#"
         SELECT id, payment_intent_id, CAST(amount AS BIGINT)::TEXT AS amount, currency_code,
                provider_code, out_trade_no
         FROM commerce_payment_attempt
         WHERE tenant_id = CAST($1 AS TEXT)
-          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+          AND organization_id = CAST($2 AS TEXT)
           AND owner_user_id = CAST($3 AS TEXT)
           AND order_id = CAST($4 AS TEXT)
           AND currency_code = CAST($5 AS TEXT)
@@ -1283,7 +1288,7 @@ async fn find_succeeded_payment_attempt_in_tx(
        "#,
     )
     .bind(&command.tenant_id)
-    .bind(command.organization_id.as_deref())
+    .bind(organization_id)
     .bind(&command.owner_user_id)
     .bind(&command.order_id)
     .bind(&command.currency_code)
@@ -1305,7 +1310,7 @@ async fn find_succeeded_payment_attempt_in_tx(
 async fn lock_order_for_refund_capacity_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     order_id: &str,
 ) -> Result<(), CommerceServiceError> {
     // Mirrors the order lock taken by `create_owner_refund`, so a retry and a
@@ -1315,7 +1320,7 @@ async fn lock_order_for_refund_capacity_in_tx(
         SELECT id
         FROM commerce_order
         WHERE tenant_id = CAST($1 AS TEXT)
-          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+          AND organization_id = CAST($2 AS TEXT)
           AND id = CAST($3 AS TEXT)
         FOR UPDATE
         "#,
@@ -1332,7 +1337,7 @@ async fn lock_order_for_refund_capacity_in_tx(
 async fn load_captured_refund_amount_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     order_id: &str,
     payment_attempt_id: &str,
     currency_code: &str,
@@ -1342,7 +1347,7 @@ async fn load_captured_refund_amount_in_tx(
         SELECT CAST(amount AS BIGINT)::TEXT AS captured_amount
         FROM commerce_payment_attempt
         WHERE tenant_id = CAST($1 AS TEXT)
-          AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+          AND organization_id = CAST($2 AS TEXT)
           AND order_id = CAST($3 AS TEXT)
           AND id = CAST($4 AS TEXT)
           AND currency_code = CAST($5 AS TEXT)
@@ -1373,7 +1378,7 @@ async fn load_captured_refund_amount_in_tx(
 async fn sum_reserved_refund_amount_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     order_id: &str,
     currency_code: &str,
     exclude_refund_id: Option<&str>,
@@ -1388,7 +1393,7 @@ async fn sum_reserved_refund_amount_in_tx(
         FROM commerce_refund
         WHERE tenant_id = CAST($1 AS TEXT)
           AND order_id = CAST($2 AS TEXT)
-          AND ((organization_id = CAST($3 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
+          AND organization_id = CAST($3 AS TEXT)
           AND currency_code = CAST($4 AS TEXT)
           AND ($5::text IS NULL OR id <> CAST($5 AS TEXT))
           AND LOWER(COALESCE(status, '')) IN ('submitted', 'processing', 'succeeded')
@@ -1427,6 +1432,7 @@ async fn find_refund_by_idempotency_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     command: &CreateOwnerRefundCommand,
 ) -> Result<Option<RefundView>, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(command.organization_id.as_deref());
     let row = sqlx::query(
         r#"
         SELECT r.id AS id, r.refund_no, r.order_id, r.payment_attempt_id,
@@ -1435,11 +1441,12 @@ async fn find_refund_by_idempotency_in_tx(
         FROM commerce_refund r
         INNER JOIN commerce_order o
             ON o.tenant_id = r.tenant_id
+           AND o.organization_id = r.organization_id
            AND o.id = r.order_id
         WHERE r.tenant_id = CAST($1 AS TEXT)
           AND r.order_id = CAST($2 AS TEXT)
           AND r.idempotency_key = CAST($3 AS TEXT)
-          AND ((r.organization_id = CAST($4 AS TEXT)) OR (r.organization_id = '0' AND $4 IS NULL))
+          AND r.organization_id = CAST($4 AS TEXT)
           AND o.owner_user_id = CAST($5 AS TEXT)
           AND r.deleted_at IS NULL
         LIMIT 1
@@ -1448,7 +1455,7 @@ async fn find_refund_by_idempotency_in_tx(
     .bind(&command.tenant_id)
     .bind(&command.order_id)
     .bind(&command.idempotency_key)
-    .bind(command.organization_id.as_deref())
+    .bind(organization_id)
     .bind(&command.owner_user_id)
     .fetch_optional(&mut **tx)
     .await
@@ -1499,7 +1506,7 @@ pub(crate) async fn insert_refund_event(
     )
     .bind(&event_id)
     .bind(tenant_id)
-    .bind(organization_scope_bind(&organization_id.map(str::to_owned)))
+    .bind(concrete_organization_scope(organization_id))
     .bind(&event_no)
     .bind(refund_id)
     .bind(event_type)

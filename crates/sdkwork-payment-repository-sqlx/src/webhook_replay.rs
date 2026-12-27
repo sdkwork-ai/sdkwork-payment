@@ -5,7 +5,10 @@
 use crate::payment_attempt_context::{
     load_payment_webhook_attempt_context_by_id_postgres, PaymentWebhookAttemptContext,
 };
-use crate::shared::{current_timestamp_string, store_error, string_cell, StringCellRow};
+use crate::shared::{
+    concrete_organization_scope, current_timestamp_string, store_error, string_cell,
+    StringCellRow,
+};
 use crate::webhook_event_payload::{
     parse_stored_webhook_payload, validate_stored_webhook_scope, WebhookSettlementSource,
     WEBHOOK_EVENT_STATUS_PROCESSED, WEBHOOK_MATCH_STATE_UNMATCHED,
@@ -45,6 +48,7 @@ pub async fn replay_stored_webhook_event_postgres(
     scope: WebhookStoredReplayScope,
     provider_scoped_event_id: String,
 ) -> Result<StoredWebhookReplayResult, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(scope.organization_id.as_deref());
     let now = current_timestamp_string();
     let mut tx = pool
         .begin()
@@ -59,13 +63,13 @@ pub async fn replay_stored_webhook_event_postgres(
         FROM commerce_payment_webhook_event
         WHERE event_id = CAST($1 AS TEXT)
           AND tenant_id = CAST($2 AS TEXT)
-          AND (organization_id = CAST($3 AS TEXT) OR (organization_id = '0' AND $3::text IS NULL))
+          AND organization_id = CAST($3 AS TEXT)
         FOR UPDATE
         "#,
     )
     .bind(&provider_scoped_event_id)
     .bind(&scope.tenant_id)
-    .bind(scope.organization_id.as_deref())
+    .bind(organization_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| store_error("failed to load webhook event for replay", error))?;
@@ -90,7 +94,7 @@ pub async fn replay_stored_webhook_event_postgres(
         &stored_event_id,
         &provider_code,
         &scope.tenant_id,
-        scope.organization_id.as_deref(),
+        Some(organization_id),
     )?;
     if stored.match_state == WEBHOOK_MATCH_STATE_UNMATCHED {
         return Err(CommerceServiceError::conflict(
@@ -139,7 +143,7 @@ pub async fn replay_stored_webhook_event_postgres(
                 &identity.payment_attempt_id,
                 &identity.provider_code,
                 Some(&identity.tenant_id),
-                identity.organization_id.as_deref(),
+                Some(organization_id),
             )
             .await?
         } else {
@@ -152,7 +156,7 @@ pub async fn replay_stored_webhook_event_postgres(
         SET status = $1, processed_at = $2::timestamptz,
             updated_at = $2::timestamptz, retries = $3, last_error = NULL
         WHERE id = CAST($4 AS TEXT) AND tenant_id = CAST($5 AS TEXT)
-          AND ((organization_id = CAST($6 AS TEXT)) OR (organization_id = '0' AND $6 IS NULL))
+          AND organization_id = CAST($6 AS TEXT)
         "#,
     )
     .bind(WEBHOOK_EVENT_STATUS_PROCESSED)
@@ -160,7 +164,7 @@ pub async fn replay_stored_webhook_event_postgres(
     .bind(next_retries)
     .bind(&internal_id)
     .bind(&scope.tenant_id)
-    .bind(scope.organization_id.as_deref())
+    .bind(organization_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| store_error("failed to mark webhook event replayed", error))?;

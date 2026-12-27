@@ -29,7 +29,9 @@ use crate::postgres_refund::insert_refund_event;
 use crate::postgres_webhook_ingestion::{
     persist_webhook_event_postgres, IngestProviderWebhookCommand,
 };
-use crate::shared::{current_timestamp_string, store_error, string_cell};
+use crate::shared::{
+    concrete_organization_scope, current_timestamp_string, store_error, string_cell,
+};
 use crate::webhook_event_payload::{
     build_stored_webhook_payload, provider_scoped_webhook_event_id, webhook_event_storage_id,
     WebhookEventInsert, WebhookEventPayloadInput, WebhookSettlementSource,
@@ -193,6 +195,7 @@ pub async fn ingest_provider_refund_webhook_postgres(
         .as_ref()
         .and_then(|identity| identity.organization_id.clone())
         .or_else(|| command_organization_id.map(str::to_owned));
+    let organization_id = concrete_organization_scope(organization_id.as_deref()).to_owned();
 
     // Select the first persisted payload before any refund mutation. A
     // duplicate's replacement facts must never produce side effects.
@@ -220,7 +223,7 @@ pub async fn ingest_provider_refund_webhook_postgres(
     let insert = WebhookEventInsert {
         internal_id: &internal_id,
         tenant_id: &tenant_id,
-        organization_id: organization_id.as_deref(),
+        organization_id: Some(organization_id.as_str()),
         provider_scoped_event_id: &provider_scoped_event_id,
         event_type: command.event_type.as_deref().unwrap_or("refund"),
         provider_code: &provider_code,
@@ -237,7 +240,7 @@ pub async fn ingest_provider_refund_webhook_postgres(
     let stored_payload = load_stored_webhook_payload_json(
         &mut tx,
         &tenant_id,
-        organization_id.as_deref(),
+        &organization_id,
         &provider_scoped_event_id,
     )
     .await?
@@ -257,7 +260,7 @@ pub async fn ingest_provider_refund_webhook_postgres(
                 &mut tx,
                 &provider_code,
                 &tenant_id,
-                organization_id.as_deref(),
+                &organization_id,
                 refund_no,
                 facts.refund_status.as_deref(),
                 notified_refund_minor,
@@ -285,7 +288,7 @@ pub async fn ingest_provider_refund_webhook_postgres(
             last_error = $3
         WHERE id = CAST($4 AS TEXT)
           AND tenant_id = CAST($5 AS TEXT)
-          AND ((organization_id = CAST($6 AS TEXT)) OR (organization_id = '0' AND $6 IS NULL))
+          AND organization_id = CAST($6 AS TEXT)
         "#,
     )
     .bind(event_status)
@@ -293,7 +296,7 @@ pub async fn ingest_provider_refund_webhook_postgres(
     .bind(rejection_reason)
     .bind(&internal_id)
     .bind(&tenant_id)
-    .bind(organization_id.as_deref())
+    .bind(&organization_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| store_error("failed to mark refund webhook event processed", error))?;
@@ -460,7 +463,7 @@ async fn apply_webhook_refund_status_postgres(
     tx: &mut Transaction<'_, Postgres>,
     provider_code: &str,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     refund_no: &str,
     raw_status: Option<&str>,
     notified_refund_minor: Option<i64>,
@@ -482,7 +485,7 @@ async fn apply_webhook_refund_status_postgres(
          AND a.deleted_at IS NULL
         WHERE r.tenant_id = CAST($1 AS TEXT)
           AND r.refund_no = CAST($2 AS TEXT)
-          AND ((r.organization_id = CAST($3 AS TEXT)) OR (r.organization_id = '0' AND $3 IS NULL))
+          AND r.organization_id = CAST($3 AS TEXT)
           AND r.deleted_at IS NULL
         LIMIT 1
         FOR UPDATE OF r
@@ -517,7 +520,7 @@ async fn apply_webhook_refund_status_postgres(
             refund_no: refund_no.to_owned(),
             order_id,
             tenant_id: tenant_id.to_owned(),
-            organization_id: organization_id.map(str::to_owned),
+            organization_id: Some(organization_id.to_owned()),
             status: current_status,
             amount,
         }));
@@ -590,7 +593,7 @@ async fn apply_webhook_refund_status_postgres(
             refund_no: refund_no.to_owned(),
             order_id,
             tenant_id: tenant_id.to_owned(),
-            organization_id: organization_id.map(str::to_owned),
+            organization_id: Some(organization_id.to_owned()),
             status: current_status,
             amount,
         }));
@@ -604,6 +607,7 @@ async fn apply_webhook_refund_status_postgres(
             updated_at = $2::timestamptz
         WHERE id = $3
           AND tenant_id = $4
+          AND organization_id = $6
           AND status = $5
         "#,
     )
@@ -612,6 +616,7 @@ async fn apply_webhook_refund_status_postgres(
     .bind(&refund_id)
     .bind(tenant_id)
     .bind(&current_status)
+    .bind(organization_id)
     .execute(&mut **tx)
     .await
     .map_err(|error| store_error("failed to advance refund webhook status", error))?;
@@ -623,7 +628,7 @@ async fn apply_webhook_refund_status_postgres(
     insert_refund_event(
         tx,
         tenant_id,
-        organization_id,
+        Some(organization_id),
         &refund_id,
         event_type,
         Some(from_status.as_str()),
@@ -644,7 +649,7 @@ async fn apply_webhook_refund_status_postgres(
         tx,
         &PaymentEvent {
             tenant_id,
-            organization_id,
+            organization_id: Some(organization_id),
             payment_intent_id: &payment_intent_id,
             payment_attempt_id: Some(&payment_attempt_id),
             refund_id: Some(&refund_id),
@@ -672,7 +677,7 @@ async fn apply_webhook_refund_status_postgres(
         refund_no: refund_no.to_owned(),
         order_id,
         tenant_id: tenant_id.to_owned(),
-        organization_id: organization_id.map(str::to_owned),
+        organization_id: Some(organization_id.to_owned()),
         status: target_status.to_owned(),
         amount,
     }))
@@ -767,7 +772,7 @@ mod transition_tests {
 async fn load_stored_webhook_payload_json(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     provider_scoped_event_id: &str,
 ) -> Result<Option<Value>, CommerceServiceError> {
     let row = sqlx::query(
@@ -776,7 +781,7 @@ async fn load_stored_webhook_payload_json(
         FROM commerce_payment_webhook_event
         WHERE tenant_id = CAST($1 AS TEXT)
           AND event_id = CAST($2 AS TEXT)
-          AND ((organization_id = CAST($3 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
+          AND organization_id = CAST($3 AS TEXT)
         FOR UPDATE
         "#,
     )

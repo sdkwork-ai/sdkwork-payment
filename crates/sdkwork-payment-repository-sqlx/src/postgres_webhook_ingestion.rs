@@ -9,7 +9,9 @@ use crate::payment_event::{
     PAYMENT_EVENT_TYPE_ATTEMPT_FAILED, PAYMENT_EVENT_TYPE_ATTEMPT_PROCESSING,
     PAYMENT_EVENT_TYPE_ATTEMPT_SUCCEEDED,
 };
-use crate::shared::{current_timestamp_string, store_error, string_cell};
+use crate::shared::{
+    concrete_organization_scope, current_timestamp_string, store_error, string_cell,
+};
 use crate::webhook_event_payload::{
     build_stored_webhook_payload, parse_stored_webhook_payload, provider_scoped_webhook_event_id,
     validate_stored_webhook_scope, webhook_event_storage_id, StoredWebhookPayload,
@@ -149,7 +151,7 @@ pub(crate) async fn persist_webhook_event_postgres(
     )
     .bind(insert.internal_id)
     .bind(insert.tenant_id)
-    .bind(insert.organization_id.or(Some("0")))
+    .bind(concrete_organization_scope(insert.organization_id))
     .bind(insert.provider_scoped_event_id)
     .bind(insert.event_type)
     .bind(insert.provider_code)
@@ -273,6 +275,7 @@ async fn ingest_provider_webhook_with_source_postgres(
         .as_ref()
         .and_then(|identity| identity.organization_id.clone())
         .or_else(|| command_organization_id.map(str::to_owned));
+    let organization_id = concrete_organization_scope(organization_id.as_deref()).to_owned();
     let provider_scoped_event_id =
         provider_scoped_webhook_event_id(&provider_code, provider_event_id);
     let internal_id = webhook_event_storage_id(&tenant_id, &provider_scoped_event_id);
@@ -305,7 +308,7 @@ async fn ingest_provider_webhook_with_source_postgres(
     let insert = WebhookEventInsert {
         internal_id: &internal_id,
         tenant_id: &tenant_id,
-        organization_id: organization_id.as_deref(),
+        organization_id: Some(organization_id.as_str()),
         provider_scoped_event_id: &provider_scoped_event_id,
         event_type: command.event_type.as_deref().unwrap_or("payment"),
         provider_code: &provider_code,
@@ -326,7 +329,7 @@ async fn ingest_provider_webhook_with_source_postgres(
         let stored = load_existing_webhook_event_postgres(
             &mut tx,
             &tenant_id,
-            organization_id.as_deref(),
+            &organization_id,
             &provider_scoped_event_id,
         )
         .await?;
@@ -382,7 +385,7 @@ async fn ingest_provider_webhook_with_source_postgres(
             &attempt_identity.payment_attempt_id,
             &attempt_identity.provider_code,
             Some(&attempt_identity.tenant_id),
-            attempt_identity.organization_id.as_deref(),
+            Some(&organization_id),
         )
         .await?
     } else {
@@ -404,7 +407,7 @@ async fn ingest_provider_webhook_with_source_postgres(
             last_error = $3
         WHERE id = CAST($4 AS TEXT)
           AND tenant_id = CAST($5 AS TEXT)
-          AND ((organization_id = CAST($6 AS TEXT)) OR (organization_id = '0' AND $6 IS NULL))
+          AND organization_id = CAST($6 AS TEXT)
         "#,
     )
     .bind(event_final_status)
@@ -412,7 +415,7 @@ async fn ingest_provider_webhook_with_source_postgres(
     .bind(event_last_error)
     .bind(&internal_id)
     .bind(&tenant_id)
-    .bind(organization_id.as_deref())
+    .bind(&organization_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| store_error("failed to mark webhook event processed", error))?;
@@ -432,7 +435,7 @@ async fn ingest_provider_webhook_with_source_postgres(
 pub(crate) async fn load_existing_webhook_event_postgres(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     provider_scoped_event_id: &str,
 ) -> Result<StoredWebhookPayload, CommerceServiceError> {
     let row = sqlx::query(
@@ -441,7 +444,7 @@ pub(crate) async fn load_existing_webhook_event_postgres(
         FROM commerce_payment_webhook_event
         WHERE tenant_id = CAST($1 AS TEXT)
           AND event_id = CAST($2 AS TEXT)
-          AND ((organization_id = CAST($3 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
+          AND organization_id = CAST($3 AS TEXT)
         FOR UPDATE
         "#,
     )
@@ -647,6 +650,8 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
     notified_amount: Option<&crate::webhook_amount::NotifiedWebhookAmount>,
     settlement_source: WebhookSettlementSource,
 ) -> Result<AppliedPaymentStatus, CommerceServiceError> {
+    let identity_organization_id =
+        concrete_organization_scope(identity.organization_id.as_deref());
     let row = sqlx::query(
         r#"
         SELECT id, payment_intent_id, tenant_id, organization_id, owner_user_id, order_id, status,
@@ -658,9 +663,9 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
           AND provider_code = CAST($3 AS TEXT)
           AND out_trade_no = CAST($4 AS TEXT)
           AND tenant_id = CAST($5 AS TEXT)
-          AND ((organization_id = CAST($6 AS TEXT)) OR (organization_id = '0' AND $7 IS NULL))
-          AND owner_user_id = CAST($8 AS TEXT)
-          AND order_id = CAST($9 AS TEXT)
+          AND organization_id = CAST($6 AS TEXT)
+          AND owner_user_id = CAST($7 AS TEXT)
+          AND order_id = CAST($8 AS TEXT)
           AND deleted_at IS NULL
         "#,
     )
@@ -669,8 +674,7 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
     .bind(&identity.provider_code)
     .bind(&identity.out_trade_no)
     .bind(&identity.tenant_id)
-    .bind(identity.organization_id.as_deref())
-    .bind(identity.organization_id.as_deref())
+    .bind(identity_organization_id)
     .bind(&identity.owner_user_id)
     .bind(&identity.order_id)
     .fetch_optional(&mut **tx)
@@ -682,7 +686,9 @@ pub(crate) async fn apply_webhook_payment_status_with_source_postgres(
     let attempt_id = string_cell(&row, "id");
     let payment_intent_id = string_cell(&row, "payment_intent_id");
     let resolved_tenant_id = string_cell(&row, "tenant_id");
-    let resolved_organization_id: Option<String> = row.try_get("organization_id").ok().flatten();
+    let resolved_organization_raw = string_cell(&row, "organization_id");
+    let resolved_organization_id =
+        concrete_organization_scope(Some(resolved_organization_raw.as_str()));
     let owner_user_id = string_cell(&row, "owner_user_id");
     let order_id = string_cell(&row, "order_id");
     let Some(raw_status) = payment_status.filter(|value| !value.trim().is_empty()) else {
