@@ -880,7 +880,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                      status, sort_order, currency_code, country_code, scope,
                      request_no, idempotency_key, created_at, updated_at)
                 VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9, $10, $11, $12, $13, CAST($14 AS TIMESTAMPTZ), CAST($14 AS TIMESTAMPTZ))
-                ON CONFLICT (tenant_id, (COALESCE(organization_id, '')), method_key) WHERE deleted_at IS NULL DO UPDATE SET
+                ON CONFLICT (tenant_id, organization_id, method_key) WHERE deleted_at IS NULL DO UPDATE SET
                     display_name = EXCLUDED.display_name,
                     provider_code = EXCLUDED.provider_code,
                     status = EXCLUDED.status,
@@ -1129,7 +1129,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                          partner_provider_account_id, environment, country_code, settlement_currency, secret_ref,
                          webhook_secret_ref, certificate_ref, capabilities, metadata, status, created_at, updated_at)
                     VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, CAST($16 AS JSONB), CAST($17 AS JSONB), $18, CAST($19 AS TIMESTAMPTZ), CAST($19 AS TIMESTAMPTZ))
-                    ON CONFLICT (tenant_id, (COALESCE(organization_id, '')), account_no)
+                    ON CONFLICT (tenant_id, organization_id, account_no)
                     WHERE deleted_at IS NULL DO UPDATE SET
                         provider_code = EXCLUDED.provider_code,
                         merchant_id = EXCLUDED.merchant_id,
@@ -1643,7 +1643,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 INSERT INTO commerce_payment_channel
                     (id, tenant_id, organization_id, channel_no, provider_code, provider_account_id, method_id, scene_code, currency_code, country_code, status, priority, created_at, updated_at)
                 VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, CAST($6 AS TEXT), CAST($7 AS TEXT), $8, $9, $10, $11, $12, CAST($13 AS TIMESTAMPTZ), CAST($13 AS TIMESTAMPTZ))
-                ON CONFLICT (tenant_id, (COALESCE(organization_id, '')), channel_no) WHERE deleted_at IS NULL DO UPDATE SET
+                ON CONFLICT (tenant_id, organization_id, channel_no) WHERE deleted_at IS NULL DO UPDATE SET
                     provider_code = EXCLUDED.provider_code,
                     provider_account_id = EXCLUDED.provider_account_id,
                     method_id = EXCLUDED.method_id,
@@ -2000,7 +2000,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                     INSERT INTO commerce_payment_route_rule
                         (id, tenant_id, organization_id, rule_no, priority, purchase_type, country_code, currency_code, client_platform, amount_min, amount_max, user_segment, risk_level, channel_id, status, starts_at, ends_at, created_at, updated_at)
                     VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT), CAST($3 AS TEXT), CAST($4 AS TEXT), $5, $6, $7, $8, $9, $10::bigint, $11::bigint, $12, $13, CAST($14 AS TEXT), $15, CAST($16 AS TIMESTAMPTZ), CAST($17 AS TIMESTAMPTZ), CAST($18 AS TIMESTAMPTZ), CAST($18 AS TIMESTAMPTZ))
-                    ON CONFLICT (tenant_id, (COALESCE(organization_id, '')), rule_no) WHERE deleted_at IS NULL DO UPDATE SET
+                    ON CONFLICT (tenant_id, organization_id, rule_no) WHERE deleted_at IS NULL DO UPDATE SET
                         priority = EXCLUDED.priority,
                         purchase_type = EXCLUDED.purchase_type,
                         country_code = EXCLUDED.country_code,
@@ -5234,7 +5234,7 @@ fn masked_secret_preview(value: Option<&str>) -> String {
 /// `stripe-sandbox-7f3c1a9b2d40`. The readable prefix keeps the account
 /// recognisable in lists, exports, and logs, while the random suffix makes two
 /// generated numbers differ; the tenant-scoped unique index
-/// (`tenant_id, COALESCE(organization_id, ''), account_no`) is the hard
+/// (`tenant_id, organization_id, account_no`) is the hard
 /// guarantee that a duplicate can never be stored. Because operators no longer
 /// type this value, a mistyped or copy-pasted number can no longer silently
 /// overwrite another account through the upsert conflict path.

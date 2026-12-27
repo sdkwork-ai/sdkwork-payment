@@ -165,8 +165,28 @@ test("payment attempt idempotency is enforced by a real database unique key", as
   // business idempotency identity instead.
   assert.match(
     ddl,
-    /CREATE UNIQUE INDEX IF NOT EXISTS ux_commerce_payment_attempt_idempotency\s+ON commerce_payment_attempt \(tenant_id, payment_intent_id, idempotency_key\)/,
-    "ux_commerce_payment_attempt_idempotency must uniquely key (tenant_id, payment_intent_id, idempotency_key)",
+    /CREATE UNIQUE INDEX IF NOT EXISTS ux_commerce_payment_attempt_idempotency\s+ON commerce_payment_attempt \(tenant_id, organization_id, payment_intent_id, idempotency_key\)/,
+    "ux_commerce_payment_attempt_idempotency must uniquely key (tenant_id, organization_id, payment_intent_id, idempotency_key)",
+  );
+  assert.match(
+    ddl,
+    /CREATE UNIQUE INDEX IF NOT EXISTS ux_commerce_payment_attempt_provider_trade\s+ON commerce_payment_attempt \(tenant_id, organization_id, provider_code, out_trade_no\)/,
+    "ux_commerce_payment_attempt_provider_trade must uniquely key (tenant_id, organization_id, provider_code, out_trade_no)",
+  );
+  assert.match(
+    ddl,
+    /CREATE UNIQUE INDEX IF NOT EXISTS ux_commerce_refund_idempotency\s+ON commerce_refund \(tenant_id, organization_id, order_id, idempotency_key\)/,
+    "ux_commerce_refund_idempotency must uniquely key (tenant_id, organization_id, order_id, idempotency_key)",
+  );
+  assert.match(
+    ddl,
+    /CREATE UNIQUE INDEX IF NOT EXISTS ux_commerce_payment_webhook_event_event_id\s+ON commerce_payment_webhook_event \(tenant_id, organization_id, event_id\)/,
+    "ux_commerce_payment_webhook_event_event_id must uniquely key (tenant_id, organization_id, event_id)",
+  );
+  assert.match(
+    ddl,
+    /CREATE UNIQUE INDEX IF NOT EXISTS ux_commerce_payment_webhook_delivery_event\s+ON commerce_payment_webhook_delivery \(tenant_id, organization_id, provider_code, event_id\)/,
+    "ux_commerce_payment_webhook_delivery_event must uniquely key (tenant_id, organization_id, provider_code, event_id)",
   );
   assert.match(
     ddl,

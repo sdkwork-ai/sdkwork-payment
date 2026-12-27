@@ -97,7 +97,7 @@ pub async fn record_rejected_provider_webhook_postgres(
              last_error, received_at, created_at, updated_at)
         VALUES ($1, '0', '0', $2, 'rejected', $3, '{}'::jsonb, $6, $4,
                 $5::timestamptz, $5::timestamptz, $5::timestamptz)
-        ON CONFLICT (tenant_id, event_id) DO NOTHING
+        ON CONFLICT (tenant_id, organization_id, event_id) DO NOTHING
         "#,
     )
     .bind(&event_id)
@@ -146,7 +146,7 @@ pub(crate) async fn persist_webhook_event_postgres(
              last_error, received_at, created_at, updated_at)
         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9,
                 $10::timestamptz, $10::timestamptz, $10::timestamptz)
-        ON CONFLICT (tenant_id, event_id) DO NOTHING
+        ON CONFLICT (tenant_id, organization_id, event_id) DO NOTHING
         "#,
     )
     .bind(insert.internal_id)
