@@ -2553,3 +2553,18 @@ ALTER TABLE commerce_payment_provider_account
     CHECK (lower(provider_code) <> 'wechat_pay' OR NOT (metadata ? 'appId'));
 
 COMMIT;
+
+-- Reference/FK and tenant-scope supporting indexes (DATABASE_SPEC.md section 10.1,
+-- DB180; baseline parity with 0024_payment_reference_indexes).
+CREATE INDEX IF NOT EXISTS idx_commerce_payment_provider_credential_provider_account_id
+    ON commerce_payment_provider_credential (provider_account_id);
+CREATE INDEX IF NOT EXISTS idx_commerce_payment_reconciliation_mismatch_run_id
+    ON commerce_payment_reconciliation_mismatch (run_id);
+CREATE INDEX IF NOT EXISTS idx_commerce_payment_merchant_provider_account_id
+    ON commerce_payment_merchant (provider_account_id);
+CREATE INDEX IF NOT EXISTS idx_commerce_payment_merchant_parent_merchant_id
+    ON commerce_payment_merchant (parent_merchant_id);
+CREATE INDEX IF NOT EXISTS idx_commerce_payment_merchant_app_binding_app_identity_id
+    ON commerce_payment_merchant_app_binding (app_identity_id);
+CREATE INDEX IF NOT EXISTS idx_commerce_payment_merchant_app_binding_merchant_id
+    ON commerce_payment_merchant_app_binding (merchant_id);
