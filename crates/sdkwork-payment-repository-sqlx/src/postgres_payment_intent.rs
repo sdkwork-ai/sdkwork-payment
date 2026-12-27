@@ -19,8 +19,9 @@ use crate::payment_event::{
     PAYMENT_EVENT_TYPE_INTENT_CREATED,
 };
 use crate::shared::{
-    client_platform_for_payment_scene, ensure_payment_attempt_idempotency_replay_matches,
-    ensure_payment_intent_idempotency_replay_matches, organization_scope_bind, stored_money_minor,
+    client_platform_for_payment_scene, concrete_organization_scope,
+    ensure_payment_attempt_idempotency_replay_matches,
+    ensure_payment_intent_idempotency_replay_matches, stored_money_minor,
 };
 
 #[derive(Debug, Clone)]
@@ -114,7 +115,7 @@ impl PostgresCommercePaymentIntentStore {
         )
         .bind(&payment_intent_id)
         .bind(&command.tenant_id)
-        .bind(organization_scope_bind(&command.organization_id))
+        .bind(concrete_organization_scope(command.organization_id.as_deref()))
         .bind(&command.owner_user_id)
         .bind(&command.order_id)
         .bind(format!("PAY-{}", order_ref.order_sn))
@@ -197,21 +198,21 @@ impl PostgresCommercePaymentIntentStore {
         &self,
         query: PaymentIntentDetailQuery,
     ) -> Result<Option<PaymentIntentView>, CommerceServiceError> {
+        let organization_id = concrete_organization_scope(query.organization_id.as_deref());
         let row = sqlx::query(
             r#"
             SELECT id, order_id, payment_intent_no, payment_method, provider_code,
                    CAST(amount AS BIGINT)::TEXT AS amount, currency_code, status
             FROM commerce_payment_intent
             WHERE tenant_id = CAST($1 AS TEXT)
-              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-              AND owner_user_id = CAST($4 AS TEXT)
-              AND id = CAST($5 AS TEXT)
+              AND organization_id = CAST($2 AS TEXT)
+              AND owner_user_id = CAST($3 AS TEXT)
+              AND id = CAST($4 AS TEXT)
             LIMIT 1
            "#,
         )
         .bind(&query.tenant_id)
-        .bind(query.organization_id.as_deref())
-        .bind(query.organization_id.as_deref())
+        .bind(organization_id)
         .bind(&query.owner_user_id)
         .bind(&query.payment_intent_id)
         .fetch_optional(self.pool())
@@ -239,8 +240,7 @@ impl PostgresCommercePaymentIntentStore {
             &command.owner_user_id,
             &command.payment_intent_id,
         )?;
-        let organization_scope = organization_scope_bind(&command.organization_id);
-        let organization_scope = organization_scope.as_deref().unwrap_or("0");
+        let organization_scope = concrete_organization_scope(command.organization_id.as_deref());
         let mut tx = self.pool().begin().await.map_err(|error| {
             store_error("failed to begin payment intent cancel transaction", error)
         })?;
@@ -250,16 +250,15 @@ impl PostgresCommercePaymentIntentStore {
                    CAST(amount AS BIGINT)::TEXT AS amount, currency_code, status
             FROM commerce_payment_intent
             WHERE tenant_id = CAST($1 AS TEXT)
-              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-              AND owner_user_id = CAST($4 AS TEXT)
-              AND id = CAST($5 AS TEXT)
+              AND organization_id = CAST($2 AS TEXT)
+              AND owner_user_id = CAST($3 AS TEXT)
+              AND id = CAST($4 AS TEXT)
             LIMIT 1
             FOR UPDATE
            "#,
         )
         .bind(&command.tenant_id)
-        .bind(command.organization_id.as_deref())
-        .bind(command.organization_id.as_deref())
+        .bind(organization_scope)
         .bind(&command.owner_user_id)
         .bind(&command.payment_intent_id)
         .fetch_optional(&mut *tx)
@@ -449,8 +448,7 @@ impl PostgresCommercePaymentIntentStore {
             &command.owner_user_id,
             &command.payment_intent_id,
         )?;
-        let organization_scope = organization_scope_bind(&command.organization_id);
-        let organization_scope = organization_scope.as_deref().unwrap_or("0");
+        let organization_scope = concrete_organization_scope(command.organization_id.as_deref());
         let Some(intent) = self.retrieve_owner_payment_intent(intent_query).await? else {
             return Err(CommerceServiceError::not_found(
                 "payment intent was not found",
@@ -533,7 +531,7 @@ impl PostgresCommercePaymentIntentStore {
         )
         .bind(&attempt_id)
         .bind(&command.tenant_id)
-        .bind(organization_scope_bind(&command.organization_id))
+        .bind(concrete_organization_scope(command.organization_id.as_deref()))
         .bind(&command.owner_user_id)
         .bind(&command.payment_intent_id)
         .bind(&intent.order_id)
@@ -658,6 +656,7 @@ impl PostgresCommercePaymentIntentStore {
         &self,
         command: &CreateOwnerPaymentIntentCommand,
     ) -> Result<Option<PaymentIntentView>, CommerceServiceError> {
+        let organization_id = concrete_organization_scope(command.organization_id.as_deref());
         let row = sqlx::query(
             r#"
             SELECT id, order_id, payment_intent_no, payment_method, provider_code,
@@ -666,7 +665,7 @@ impl PostgresCommercePaymentIntentStore {
             WHERE tenant_id = CAST($1 AS TEXT)
               AND order_id = CAST($2 AS TEXT)
               AND idempotency_key = CAST($3 AS TEXT)
-              AND ((organization_id = CAST($4 AS TEXT)) OR (organization_id = '0' AND $4 IS NULL))
+              AND organization_id = CAST($4 AS TEXT)
               AND owner_user_id = CAST($5 AS TEXT)
               AND deleted_at IS NULL
             LIMIT 1
@@ -675,7 +674,7 @@ impl PostgresCommercePaymentIntentStore {
         .bind(&command.tenant_id)
         .bind(&command.order_id)
         .bind(&command.idempotency_key)
-        .bind(command.organization_id.as_deref())
+        .bind(organization_id)
         .bind(&command.owner_user_id)
         .fetch_optional(self.pool())
         .await
@@ -689,13 +688,14 @@ impl PostgresCommercePaymentIntentStore {
         command: &CreateOwnerPaymentAttemptCommand,
     ) -> Result<Option<CreateOwnerPaymentAttemptOutcome>, CommerceServiceError> {
         let attempt_id = payment_attempt_id(command);
+        let organization_id = concrete_organization_scope(command.organization_id.as_deref());
         let row = sqlx::query(
             r#"
             SELECT id, payment_intent_id, order_id, out_trade_no, CAST(amount AS BIGINT)::TEXT AS amount,
                    payment_method, provider_code, channel_id, status
             FROM commerce_payment_attempt
             WHERE tenant_id = CAST($1 AS TEXT)
-              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL))
+              AND organization_id = CAST($2 AS TEXT)
               AND owner_user_id = CAST($3 AS TEXT)
               AND id = CAST($4 AS TEXT)
               AND deleted_at IS NULL
@@ -703,7 +703,7 @@ impl PostgresCommercePaymentIntentStore {
            "#,
         )
         .bind(&command.tenant_id)
-        .bind(command.organization_id.as_deref())
+        .bind(organization_id)
         .bind(&command.owner_user_id)
         .bind(&attempt_id)
         .fetch_optional(self.pool())
@@ -826,6 +826,7 @@ async fn load_reusable_payment_attempt(
     pool: &sqlx::PgPool,
     command: &CreateOwnerPaymentAttemptCommand,
 ) -> Result<Option<CreateOwnerPaymentAttemptOutcome>, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(command.organization_id.as_deref());
     let row = sqlx::query(
         r#"
         SELECT pa.id, pa.payment_intent_id, pa.order_id, pa.out_trade_no, CAST(pa.amount AS BIGINT)::TEXT AS amount,
@@ -833,10 +834,11 @@ async fn load_reusable_payment_attempt(
         FROM commerce_payment_attempt pa
         INNER JOIN commerce_order o
             ON o.tenant_id = pa.tenant_id
+           AND o.organization_id = pa.organization_id
            AND o.id = pa.order_id
            AND o.owner_user_id = pa.owner_user_id
         WHERE pa.tenant_id = CAST($1 AS TEXT)
-          AND ((pa.organization_id = CAST($2 AS TEXT)) OR (pa.organization_id = '0' AND $2 IS NULL))
+          AND pa.organization_id = CAST($2 AS TEXT)
           AND pa.owner_user_id = CAST($3 AS TEXT)
           AND pa.payment_intent_id = CAST($4 AS TEXT)
           AND LOWER(COALESCE(pa.status, '')) IN ('created', 'pending', 'processing')
@@ -850,7 +852,7 @@ async fn load_reusable_payment_attempt(
        "#,
     )
     .bind(&command.tenant_id)
-    .bind(command.organization_id.as_deref())
+    .bind(organization_id)
     .bind(&command.owner_user_id)
     .bind(&command.payment_intent_id)
     .fetch_optional(pool)

@@ -831,7 +831,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                        created_at, updated_at,
                        COUNT(*) OVER() AS total_count
                 FROM commerce_payment_method
-                WHERE tenant_id = CAST($1 AS TEXT) AND (organization_id = CAST($2 AS TEXT) OR (organization_id = '0' AND $2::text IS NULL))
+                WHERE tenant_id = CAST($1 AS TEXT) AND organization_id = CAST($2 AS TEXT)
                   AND ($3::text IS NULL OR LOWER(COALESCE(status, '')) = LOWER($3::text))
                 ORDER BY sort_order ASC, created_at DESC, id DESC
                 LIMIT $4 OFFSET $5
@@ -1450,7 +1450,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 LEFT JOIN commerce_payment_method m
                        ON m.id = c.method_id AND m.tenant_id = c.tenant_id AND m.deleted_at IS NULL
                 WHERE c.tenant_id = CAST($1 AS TEXT)
-                  AND (c.organization_id = CAST($2 AS TEXT) OR (c.organization_id = '0' AND $2::text IS NULL))
+                  AND c.organization_id = CAST($2 AS TEXT)
                   AND c.deleted_at IS NULL
                 "#,
             );
@@ -1780,7 +1780,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                 SET deleted_at = CAST($1 AS TIMESTAMPTZ)
                 WHERE id = CAST($2 AS TEXT)
                   AND tenant_id = CAST($3 AS TEXT)
-                  AND (organization_id = CAST($4 AS TEXT) OR (organization_id = '0' AND $4::text IS NULL))
+                  AND organization_id = CAST($4 AS TEXT)
                   AND deleted_at IS NULL
                 "#,
             )
@@ -1863,7 +1863,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                        COUNT(*) OVER() AS total_count
                 FROM commerce_payment_route_rule
                 WHERE tenant_id = CAST($1 AS TEXT)
-                  AND (organization_id = CAST($2 AS TEXT) OR (organization_id = '0' AND $2::text IS NULL))
+                  AND organization_id = CAST($2 AS TEXT)
                   AND deleted_at IS NULL{where_extra}
                 {} LIMIT ${next_index} OFFSET ${offset_index}
                 "#,
@@ -2053,7 +2053,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
     ) -> CommerceBackendPaymentAdminFuture<'a, ()> {
         Box::pin(async move {
             sqlx::query(
-                "DELETE FROM commerce_payment_route_rule WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND (organization_id = CAST($3 AS TEXT) OR (organization_id = '0' AND $3::text IS NULL))",
+                "DELETE FROM commerce_payment_route_rule WHERE id = CAST($1 AS TEXT) AND tenant_id = CAST($2 AS TEXT) AND organization_id = CAST($3 AS TEXT)",
             )
                 .bind(&route_rule_id)
                 .bind(&scope.tenant_id)
@@ -2512,7 +2512,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                        status, provider_transaction_id, created_at, COUNT(*) OVER() AS total_count
                 FROM commerce_payment_attempt
                 WHERE tenant_id = CAST($1 AS TEXT)
-                  AND (organization_id = CAST($2 AS TEXT) OR (organization_id = '0' AND $2::text IS NULL))
+                  AND organization_id = CAST($2 AS TEXT)
                   AND deleted_at IS NULL{where_extra}
                 {} LIMIT ${next_index} OFFSET ${offset_index}
                 "#,
@@ -2588,7 +2588,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                        COUNT(*) OVER() AS total_count
                 FROM commerce_payment_webhook_event
                 WHERE tenant_id = CAST($1 AS TEXT)
-                  AND (organization_id = CAST($2 AS TEXT) OR (organization_id = '0' AND $2::text IS NULL)){where_extra}
+                  AND organization_id = CAST($2 AS TEXT){where_extra}
                 {} LIMIT ${next_index} OFFSET ${offset_index}
                 "#,
                 filtered_order_clause(
@@ -2691,7 +2691,7 @@ impl CommerceBackendPaymentAdminStore for PostgresBackendPaymentAdminStore {
                        COUNT(*) OVER() AS total_count
                 FROM commerce_payment_reconciliation_run
                 WHERE tenant_id = CAST($1 AS TEXT)
-                  AND (organization_id = CAST($2 AS TEXT) OR (organization_id = '0' AND $2::text IS NULL))
+                  AND organization_id = CAST($2 AS TEXT)
                   AND deleted_at IS NULL{where_extra}
                 {} LIMIT ${next_index} OFFSET ${offset_index}
                 "#,

@@ -16,20 +16,20 @@ use crate::payment_event::{
     PAYMENT_EVENT_TYPE_INTENT_CREATED,
 };
 use crate::shared::{
-    client_platform_for_payment_scene, current_timestamp_string, ensure_confirmation_intent_update,
-    ensure_owner_payment_idempotency_replay_matches, organization_scope_bind,
-    owner_payment_callback_payload, owner_payment_reuse_matches,
-    payment_attempt_is_terminal_success, provider_out_trade_no, required_persisted_paid_at,
-    resolve_confirmation_attempt_replayed, stable_storage_id, stored_money_minor,
+    client_platform_for_payment_scene, concrete_organization_scope, current_timestamp_string,
+    ensure_confirmation_intent_update, ensure_owner_payment_idempotency_replay_matches,
+    owner_payment_callback_payload, owner_payment_reuse_matches, payment_attempt_is_terminal_success,
+    provider_out_trade_no, required_persisted_paid_at, resolve_confirmation_attempt_replayed,
+    stable_storage_id, stored_money_minor,
 };
 
 const LOAD_OWNER_ORDER_FOR_CONFIRMATION: &str = r#"
 SELECT id
 FROM commerce_order
 WHERE tenant_id = CAST($1 AS TEXT)
-  AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-  AND owner_user_id = CAST($4 AS TEXT)
-  AND id = CAST($5 AS TEXT)
+  AND organization_id = CAST($2 AS TEXT)
+  AND owner_user_id = CAST($3 AS TEXT)
+  AND id = CAST($4 AS TEXT)
 FOR UPDATE
 "#;
 
@@ -39,11 +39,11 @@ SELECT id, payment_intent_id, status,
        out_trade_no
 FROM commerce_payment_attempt
 WHERE tenant_id = CAST($1 AS TEXT)
-  AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-  AND owner_user_id = CAST($4 AS TEXT)
-  AND order_id = CAST($5 AS TEXT)
-  AND ($6::text IS NULL OR id = CAST($6 AS TEXT))
-  AND ($7::text IS NULL OR out_trade_no = CAST($7 AS TEXT))
+  AND organization_id = CAST($2 AS TEXT)
+  AND owner_user_id = CAST($3 AS TEXT)
+  AND order_id = CAST($4 AS TEXT)
+  AND ($5::text IS NULL OR id = CAST($5 AS TEXT))
+  AND ($6::text IS NULL OR out_trade_no = CAST($6 AS TEXT))
   AND deleted_at IS NULL
 ORDER BY id
 LIMIT 2
@@ -53,10 +53,10 @@ const LOAD_OWNER_PAYMENT_INTENT_FOR_CONFIRMATION: &str = r#"
 SELECT id, status
 FROM commerce_payment_intent
 WHERE tenant_id = CAST($1 AS TEXT)
-  AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-  AND owner_user_id = CAST($4 AS TEXT)
-  AND order_id = CAST($5 AS TEXT)
-  AND id = CAST($6 AS TEXT)
+  AND organization_id = CAST($2 AS TEXT)
+  AND owner_user_id = CAST($3 AS TEXT)
+  AND order_id = CAST($4 AS TEXT)
+  AND id = CAST($5 AS TEXT)
   AND deleted_at IS NULL
 FOR UPDATE
 "#;
@@ -68,12 +68,12 @@ SELECT id, payment_intent_id, status, provider_code, provider_transaction_id,
        out_trade_no
 FROM commerce_payment_attempt
 WHERE tenant_id = CAST($1 AS TEXT)
-  AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-  AND owner_user_id = CAST($4 AS TEXT)
-  AND order_id = CAST($5 AS TEXT)
-  AND id = CAST($6 AS TEXT)
-  AND payment_intent_id = CAST($7 AS TEXT)
-  AND ($8::text IS NULL OR out_trade_no = CAST($8 AS TEXT))
+  AND organization_id = CAST($2 AS TEXT)
+  AND owner_user_id = CAST($3 AS TEXT)
+  AND order_id = CAST($4 AS TEXT)
+  AND id = CAST($5 AS TEXT)
+  AND payment_intent_id = CAST($6 AS TEXT)
+  AND ($7::text IS NULL OR out_trade_no = CAST($7 AS TEXT))
   AND deleted_at IS NULL
 FOR UPDATE
 "#;
@@ -97,6 +97,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         command: CancelOrderPaymentsCommand,
     ) -> Result<(), CommerceServiceError> {
         let now = current_timestamp_string();
+        let organization_id = concrete_organization_scope(command.organization_id.as_deref());
         // Lock order, intents, and attempts in a stable order before canceling.
         let mut tx = self.pool.begin().await.map_err(|error| {
             store_error(
@@ -110,15 +111,14 @@ impl PostgresCommerceOwnerOrderPaymentStore {
             SELECT id
             FROM commerce_order
             WHERE tenant_id = CAST($1 AS TEXT)
-              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-              AND owner_user_id = CAST($4 AS TEXT)
-              AND id = CAST($5 AS TEXT)
+              AND organization_id = CAST($2 AS TEXT)
+              AND owner_user_id = CAST($3 AS TEXT)
+              AND id = CAST($4 AS TEXT)
             FOR UPDATE
             "#,
         )
         .bind(&command.tenant_id)
-        .bind(&command.organization_id)
-        .bind(&command.organization_id)
+        .bind(organization_id)
         .bind(&command.owner_user_id)
         .bind(&command.order_id)
         .fetch_optional(&mut *tx)
@@ -136,9 +136,9 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                    currency_code, status
             FROM commerce_payment_intent
             WHERE tenant_id = CAST($1 AS TEXT)
-              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-              AND owner_user_id = CAST($4 AS TEXT)
-              AND order_id = CAST($5 AS TEXT)
+              AND organization_id = CAST($2 AS TEXT)
+              AND owner_user_id = CAST($3 AS TEXT)
+              AND order_id = CAST($4 AS TEXT)
               AND deleted_at IS NULL
               AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
             ORDER BY id
@@ -146,8 +146,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
             "#,
         )
         .bind(&command.tenant_id)
-        .bind(&command.organization_id)
-        .bind(&command.organization_id)
+        .bind(organization_id)
         .bind(&command.owner_user_id)
         .bind(&command.order_id)
         .fetch_all(&mut *tx)
@@ -160,9 +159,9 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                    out_trade_no, CAST(amount AS BIGINT)::TEXT AS amount, currency_code
             FROM commerce_payment_attempt
             WHERE tenant_id = CAST($1 AS TEXT)
-              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-              AND owner_user_id = CAST($4 AS TEXT)
-              AND order_id = CAST($5 AS TEXT)
+              AND organization_id = CAST($2 AS TEXT)
+              AND owner_user_id = CAST($3 AS TEXT)
+              AND order_id = CAST($4 AS TEXT)
               AND deleted_at IS NULL
               AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
             ORDER BY id
@@ -170,8 +169,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
             "#,
         )
         .bind(&command.tenant_id)
-        .bind(&command.organization_id)
-        .bind(&command.organization_id)
+        .bind(organization_id)
         .bind(&command.owner_user_id)
         .bind(&command.order_id)
         .fetch_all(&mut *tx)
@@ -183,9 +181,9 @@ impl PostgresCommerceOwnerOrderPaymentStore {
             UPDATE commerce_payment_intent
             SET status = $1, updated_at = $2::timestamptz
             WHERE tenant_id = CAST($3 AS TEXT)
-              AND ((organization_id = CAST($4 AS TEXT)) OR (organization_id = '0' AND $5 IS NULL))
-              AND owner_user_id = CAST($6 AS TEXT)
-              AND order_id = CAST($7 AS TEXT)
+              AND organization_id = CAST($4 AS TEXT)
+              AND owner_user_id = CAST($5 AS TEXT)
+              AND order_id = CAST($6 AS TEXT)
               AND deleted_at IS NULL
               AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
             "#,
@@ -193,8 +191,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         .bind(CommercePaymentStatus::Canceled.as_str())
         .bind(&now)
         .bind(&command.tenant_id)
-        .bind(&command.organization_id)
-        .bind(&command.organization_id)
+        .bind(organization_id)
         .bind(&command.owner_user_id)
         .bind(&command.order_id)
         .execute(&mut *tx)
@@ -206,9 +203,9 @@ impl PostgresCommerceOwnerOrderPaymentStore {
             UPDATE commerce_payment_attempt
             SET status = $1, updated_at = $2::timestamptz
             WHERE tenant_id = CAST($3 AS TEXT)
-              AND ((organization_id = CAST($4 AS TEXT)) OR (organization_id = '0' AND $5 IS NULL))
-              AND owner_user_id = CAST($6 AS TEXT)
-              AND order_id = CAST($7 AS TEXT)
+              AND organization_id = CAST($4 AS TEXT)
+              AND owner_user_id = CAST($5 AS TEXT)
+              AND order_id = CAST($6 AS TEXT)
               AND deleted_at IS NULL
               AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
             "#,
@@ -216,8 +213,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         .bind(CommercePaymentStatus::Canceled.as_str())
         .bind(&now)
         .bind(&command.tenant_id)
-        .bind(&command.organization_id)
-        .bind(&command.organization_id)
+        .bind(organization_id)
         .bind(&command.owner_user_id)
         .bind(&command.order_id)
         .execute(&mut *tx)
@@ -246,7 +242,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                 &mut tx,
                 &PaymentEvent {
                     tenant_id: &command.tenant_id,
-                    organization_id: command.organization_id.as_deref(),
+                    organization_id: Some(organization_id),
                     payment_intent_id: &payment_intent_id,
                     payment_attempt_id: Some(&attempt_id),
                     refund_id: None,
@@ -281,7 +277,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                 &mut tx,
                 &PaymentEvent {
                     tenant_id: &command.tenant_id,
-                    organization_id: command.organization_id.as_deref(),
+                    organization_id: Some(organization_id),
                     payment_intent_id: &payment_intent_id,
                     payment_attempt_id: None,
                     refund_id: None,
@@ -318,17 +314,16 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                 SELECT 1
                 FROM commerce_payment_intent
                 WHERE tenant_id = CAST($1 AS TEXT)
-                  AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-                  AND owner_user_id = CAST($4 AS TEXT)
-                  AND order_id = CAST($5 AS TEXT)
+                  AND organization_id = CAST($2 AS TEXT)
+                  AND owner_user_id = CAST($3 AS TEXT)
+                  AND order_id = CAST($4 AS TEXT)
                   AND deleted_at IS NULL
                   AND LOWER(COALESCE(status, '')) NOT IN ('created', 'pending', 'processing', 'canceled')
                 LIMIT 1
                 "#,
             )
             .bind(&command.tenant_id)
-            .bind(&command.organization_id)
-            .bind(&command.organization_id)
+            .bind(organization_id)
             .bind(&command.owner_user_id)
             .bind(&command.order_id)
             .fetch_optional(self.pool())
@@ -349,6 +344,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         &self,
         command: PayOwnerOrderCommand,
     ) -> Result<PayOwnerOrderOutcome, CommerceServiceError> {
+        let organization_id = concrete_organization_scope(command.organization_id.as_deref());
         let mut tx = self.pool.begin().await.map_err(|error| {
             store_error("failed to begin owner order payment transaction", error)
         })?;
@@ -367,6 +363,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                         SELECT CAST(b.payable_amount AS TEXT)
                         FROM commerce_order_amount_breakdown b
                         WHERE b.tenant_id = o.tenant_id
+                          AND b.organization_id = o.organization_id
                           AND b.order_id = o.id
                           AND COALESCE(to_jsonb(b) ->> 'allocation_type', 'order_total') = 'order_total'
                         LIMIT 1
@@ -376,15 +373,14 @@ impl PostgresCommerceOwnerOrderPaymentStore {
             FROM commerce_order o
             WHERE o.id = CAST($1 AS TEXT)
               AND o.tenant_id = CAST($2 AS TEXT)
-              AND ((o.organization_id = CAST($3 AS TEXT)) OR (o.organization_id = '0' AND $4 IS NULL))
-              AND o.owner_user_id = CAST($5 AS TEXT)
+              AND o.organization_id = CAST($3 AS TEXT)
+              AND o.owner_user_id = CAST($4 AS TEXT)
             FOR UPDATE
             "#,
         )
         .bind(&command.order_id)
         .bind(&command.tenant_id)
-        .bind(command.organization_id.as_deref())
-        .bind(command.organization_id.as_deref())
+        .bind(organization_id)
         .bind(&command.owner_user_id)
         .fetch_optional(&mut *tx)
         .await
@@ -465,7 +461,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         let channel = select_payment_channel_postgres(
             &mut tx,
             &command.tenant_id,
-            command.organization_id.as_deref(),
+            Some(organization_id),
             &command.payment_method,
             &currency_code,
             total_amount.as_str(),
@@ -504,7 +500,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         )
         .bind(&payment_intent_id)
         .bind(&command.tenant_id)
-        .bind(organization_scope_bind(&command.organization_id))
+        .bind(organization_id)
         .bind(&command.owner_user_id)
         .bind(&command.order_id)
         .bind(format!("PAY-{}", order_sn))
@@ -526,7 +522,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                 &mut tx,
                 &PaymentEvent {
                     tenant_id: &command.tenant_id,
-                    organization_id: command.organization_id.as_deref(),
+                    organization_id: Some(organization_id),
                     payment_intent_id: &payment_intent_id,
                     payment_attempt_id: None,
                     refund_id: None,
@@ -579,7 +575,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         )
         .bind(&payment_attempt_id)
         .bind(&command.tenant_id)
-        .bind(organization_scope_bind(&command.organization_id))
+        .bind(organization_id)
         .bind(&command.owner_user_id)
         .bind(&payment_intent_id)
         .bind(&command.order_id)
@@ -605,7 +601,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                 &mut tx,
                 &PaymentEvent {
                     tenant_id: &command.tenant_id,
-                    organization_id: command.organization_id.as_deref(),
+                    organization_id: Some(organization_id),
                     payment_intent_id: &payment_intent_id,
                     payment_attempt_id: Some(&payment_attempt_id),
                     refund_id: None,
@@ -654,7 +650,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
     ) -> Result<ConfirmOwnerOrderPaymentOutcome, CommerceServiceError> {
         let confirmation_paid_at = current_timestamp_string();
         let tenant_id = settlement.tenant_id.as_str();
-        let organization_id = settlement.organization_id.as_deref();
+        let organization_id = concrete_organization_scope(settlement.organization_id.as_deref());
         let owner_user_id = settlement.owner_user_id.as_str();
         let order_id = settlement.order_id.as_str();
         let payment_attempt_id = settlement
@@ -675,7 +671,6 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         let order_row = sqlx::query(LOAD_OWNER_ORDER_FOR_CONFIRMATION)
             .bind(tenant_id)
             .bind(organization_id)
-            .bind(organization_id)
             .bind(owner_user_id)
             .bind(order_id)
             .fetch_optional(&mut *tx)
@@ -691,7 +686,6 @@ impl PostgresCommerceOwnerOrderPaymentStore {
 
         let candidate_rows = sqlx::query(FIND_OWNER_PAYMENT_ATTEMPT_CANDIDATES)
             .bind(tenant_id)
-            .bind(organization_id)
             .bind(organization_id)
             .bind(owner_user_id)
             .bind(order_id)
@@ -721,7 +715,6 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         let intent_row = sqlx::query(LOAD_OWNER_PAYMENT_INTENT_FOR_CONFIRMATION)
             .bind(tenant_id)
             .bind(organization_id)
-            .bind(organization_id)
             .bind(owner_user_id)
             .bind(order_id)
             .bind(&payment_intent_id)
@@ -737,7 +730,6 @@ impl PostgresCommerceOwnerOrderPaymentStore {
 
         let locked_attempt = sqlx::query(LOAD_OWNER_PAYMENT_ATTEMPT_FOR_CONFIRMATION)
             .bind(tenant_id)
-            .bind(organization_id)
             .bind(organization_id)
             .bind(owner_user_id)
             .bind(order_id)
@@ -767,10 +759,10 @@ impl PostgresCommerceOwnerOrderPaymentStore {
             UPDATE commerce_payment_intent
             SET status = $1, updated_at = $2::timestamptz
             WHERE tenant_id = CAST($3 AS TEXT)
-              AND ((organization_id = CAST($4 AS TEXT)) OR (organization_id = '0' AND $5 IS NULL))
-              AND owner_user_id = CAST($6 AS TEXT)
-              AND order_id = CAST($7 AS TEXT)
-              AND id = CAST($8 AS TEXT)
+              AND organization_id = CAST($4 AS TEXT)
+              AND owner_user_id = CAST($5 AS TEXT)
+              AND order_id = CAST($6 AS TEXT)
+              AND id = CAST($7 AS TEXT)
               AND deleted_at IS NULL
               AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
             "#,
@@ -778,7 +770,6 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         .bind(CommercePaymentStatus::Succeeded.as_str())
         .bind(&confirmation_paid_at)
         .bind(tenant_id)
-        .bind(organization_id)
         .bind(organization_id)
         .bind(owner_user_id)
         .bind(order_id)
@@ -802,7 +793,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
             })?;
             return Ok(ConfirmOwnerOrderPaymentOutcome {
                 tenant_id: tenant_id.to_owned(),
-                organization_id: organization_id.map(str::to_owned),
+                organization_id: Some(organization_id.to_owned()),
                 owner_user_id: owner_user_id.to_owned(),
                 order_id: order_id.to_owned(),
                 paid_at,
@@ -822,12 +813,12 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                 paid_at = COALESCE(paid_at, $2::timestamptz),
                 updated_at = $3::timestamptz
             WHERE tenant_id = CAST($4 AS TEXT)
-              AND ((organization_id = CAST($5 AS TEXT)) OR (organization_id = '0' AND $6 IS NULL))
-              AND owner_user_id = CAST($7 AS TEXT)
-              AND order_id = CAST($8 AS TEXT)
-              AND id = CAST($9 AS TEXT)
-              AND payment_intent_id = CAST($10 AS TEXT)
-              AND ($11::text IS NULL OR out_trade_no = CAST($11 AS TEXT))
+              AND organization_id = CAST($5 AS TEXT)
+              AND owner_user_id = CAST($6 AS TEXT)
+              AND order_id = CAST($7 AS TEXT)
+              AND id = CAST($8 AS TEXT)
+              AND payment_intent_id = CAST($9 AS TEXT)
+              AND ($10::text IS NULL OR out_trade_no = CAST($10 AS TEXT))
               AND deleted_at IS NULL
               AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing')
             "#,
@@ -836,7 +827,6 @@ impl PostgresCommerceOwnerOrderPaymentStore {
         .bind(&confirmation_paid_at)
         .bind(&confirmation_paid_at)
         .bind(tenant_id)
-        .bind(organization_id)
         .bind(organization_id)
         .bind(owner_user_id)
         .bind(order_id)
@@ -853,17 +843,16 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                    to_char(paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS paid_at
             FROM commerce_payment_attempt
             WHERE tenant_id = CAST($1 AS TEXT)
-              AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-              AND owner_user_id = CAST($4 AS TEXT)
-              AND order_id = CAST($5 AS TEXT)
-              AND id = CAST($6 AS TEXT)
-              AND payment_intent_id = CAST($7 AS TEXT)
+              AND organization_id = CAST($2 AS TEXT)
+              AND owner_user_id = CAST($3 AS TEXT)
+              AND order_id = CAST($4 AS TEXT)
+              AND id = CAST($5 AS TEXT)
+              AND payment_intent_id = CAST($6 AS TEXT)
               AND deleted_at IS NULL
             LIMIT 1
             "#,
         )
         .bind(tenant_id)
-        .bind(organization_id)
         .bind(organization_id)
         .bind(owner_user_id)
         .bind(order_id)
@@ -898,7 +887,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
                 &mut tx,
                 &PaymentEvent {
                     tenant_id,
-                    organization_id,
+                    organization_id: Some(organization_id),
                     payment_intent_id: &payment_intent_id,
                     payment_attempt_id: Some(&attempt_id),
                     refund_id: None,
@@ -931,7 +920,7 @@ impl PostgresCommerceOwnerOrderPaymentStore {
 
         Ok(ConfirmOwnerOrderPaymentOutcome {
             tenant_id: tenant_id.to_owned(),
-            organization_id: organization_id.map(str::to_owned),
+            organization_id: Some(organization_id.to_owned()),
             owner_user_id: owner_user_id.to_owned(),
             order_id: order_id.to_owned(),
             paid_at,
@@ -946,6 +935,7 @@ async fn load_owner_payment_outcome_by_idempotency_in_tx(
     order_sn: &str,
     order_subject: Option<&str>,
 ) -> Result<Option<PayOwnerOrderOutcome>, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(command.organization_id.as_deref());
     let row = sqlx::query(
         r#"
         SELECT pa.id AS payment_attempt_id,
@@ -966,8 +956,8 @@ async fn load_owner_payment_outcome_by_idempotency_in_tx(
         WHERE pi.tenant_id = CAST($1 AS TEXT)
           AND pi.order_id = CAST($2 AS TEXT)
           AND pi.idempotency_key = CAST($3 AS TEXT)
-          AND ((pi.organization_id = CAST($4 AS TEXT)) OR (pi.organization_id = '0' AND $4 IS NULL))
-          AND ((pa.organization_id = CAST($4 AS TEXT)) OR (pa.organization_id = '0' AND $4 IS NULL))
+          AND pi.organization_id = CAST($4 AS TEXT)
+          AND pa.organization_id = CAST($4 AS TEXT)
           AND pi.owner_user_id = CAST($5 AS TEXT)
           AND pi.deleted_at IS NULL
         ORDER BY pa.created_at DESC, pa.id DESC
@@ -977,7 +967,7 @@ async fn load_owner_payment_outcome_by_idempotency_in_tx(
     .bind(&command.tenant_id)
     .bind(&command.order_id)
     .bind(&command.idempotency_key)
-    .bind(command.organization_id.as_deref())
+    .bind(organization_id)
     .bind(&command.owner_user_id)
     .fetch_optional(&mut **tx)
     .await
@@ -1024,6 +1014,7 @@ async fn load_reusable_owner_payment_in_tx(
     order_sn: &str,
     order_subject: Option<&str>,
 ) -> Result<Option<PayOwnerOrderOutcome>, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(command.organization_id.as_deref());
     let rows = sqlx::query(
         r#"
         SELECT pa.id, pa.out_trade_no,
@@ -1034,13 +1025,13 @@ async fn load_reusable_owner_payment_in_tx(
         INNER JOIN commerce_order o
             ON o.id = pa.order_id
            AND o.tenant_id = pa.tenant_id
+           AND o.organization_id = pa.organization_id
            AND o.owner_user_id = pa.owner_user_id
-           AND ((o.organization_id = CAST($5 AS TEXT)) OR (o.organization_id = '0' AND $5 IS NULL))
         WHERE pa.tenant_id = CAST($1 AS TEXT)
           AND pa.owner_user_id = CAST($2 AS TEXT)
           AND pa.order_id = CAST($3 AS TEXT)
           AND pa.payment_method = CAST($4 AS TEXT)
-          AND ((pa.organization_id = CAST($5 AS TEXT)) OR (pa.organization_id = '0' AND $5 IS NULL))
+          AND pa.organization_id = CAST($5 AS TEXT)
           AND LOWER(COALESCE(pa.status, '')) IN ('created', 'pending', 'processing')
           AND pa.deleted_at IS NULL
           AND pa.expires_at IS NOT NULL
@@ -1055,7 +1046,7 @@ async fn load_reusable_owner_payment_in_tx(
     .bind(&command.owner_user_id)
     .bind(&command.order_id)
     .bind(&command.payment_method)
-    .bind(&command.organization_id)
+    .bind(organization_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| store_error("failed to load reusable owner payment", error))?;

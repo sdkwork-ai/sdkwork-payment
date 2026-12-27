@@ -272,6 +272,13 @@ impl CommerceBackendPaymentIntentStore for PostgresBackendPaymentIntentStore {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(|value| format!("%{}%", value.to_ascii_lowercase()));
+            let organization_id = query
+                .tenant_scope
+                .organization_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("0");
             let rows = sqlx::query(
                 r#"
                 SELECT id, tenant_id, organization_id, owner_user_id, order_id, payment_intent_no,
@@ -280,27 +287,26 @@ impl CommerceBackendPaymentIntentStore for PostgresBackendPaymentIntentStore {
                        COUNT(*) OVER() AS total_count
                 FROM commerce_payment_intent
                 WHERE tenant_id = CAST($1 AS TEXT)
-                  AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-                  AND ($4::text IS NULL OR LOWER(COALESCE(status, '')) = LOWER($4::text))
-                  AND ($5::text IS NULL OR owner_user_id = CAST($5 AS TEXT))
-                  AND ($6::text IS NULL OR order_id = CAST($6 AS TEXT))
-                  AND ($7::text IS NULL OR (
-                        LOWER(payment_intent_no) LIKE $7
-                        OR LOWER(order_id) LIKE $7
-                        OR LOWER(owner_user_id) LIKE $7
+                  AND organization_id = CAST($2 AS TEXT)
+                  AND ($3::text IS NULL OR LOWER(COALESCE(status, '')) = LOWER($3::text))
+                  AND ($4::text IS NULL OR owner_user_id = CAST($4 AS TEXT))
+                  AND ($5::text IS NULL OR order_id = CAST($5 AS TEXT))
+                  AND ($6::text IS NULL OR (
+                        LOWER(payment_intent_no) LIKE $6
+                        OR LOWER(order_id) LIKE $6
+                        OR LOWER(owner_user_id) LIKE $6
                   ))
-                  AND ($8::text IS NULL OR LOWER(provider_code) = LOWER($8::text))
-                  AND ($9::text IS NULL OR UPPER(currency_code) = UPPER($9::text))
-                  AND ($10::text IS NULL OR created_at >= CAST($10 AS TIMESTAMPTZ))
-                  AND ($11::text IS NULL OR created_at < CAST($11 AS TIMESTAMPTZ))
+                  AND ($7::text IS NULL OR LOWER(provider_code) = LOWER($7::text))
+                  AND ($8::text IS NULL OR UPPER(currency_code) = UPPER($8::text))
+                  AND ($9::text IS NULL OR created_at >= CAST($9 AS TIMESTAMPTZ))
+                  AND ($10::text IS NULL OR created_at < CAST($10 AS TIMESTAMPTZ))
                   AND deleted_at IS NULL
                 ORDER BY created_at DESC, id DESC
-                LIMIT $12 OFFSET $13
+                LIMIT $11 OFFSET $12
                 "#,
             )
             .bind(&query.tenant_scope.tenant_id)
-            .bind(query.tenant_scope.organization_id.as_deref())
-            .bind(query.tenant_scope.organization_id.as_deref())
+            .bind(organization_id)
             .bind(query.status.as_deref())
             .bind(query.owner_user_id.as_deref())
             .bind(query.order_id.as_deref())
@@ -337,6 +343,13 @@ impl CommerceBackendPaymentIntentStore for PostgresBackendPaymentIntentStore {
                 .map(|value| format!("%{}%", value.to_ascii_lowercase()));
             // Aggregation shares the list's predicate set so the summary always
             // describes exactly the rows the operator is looking at.
+            let organization_id = query
+                .tenant_scope
+                .organization_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("0");
             let rows = sqlx::query(
                 r#"
                 SELECT UPPER(currency_code) AS currency_code,
@@ -345,26 +358,25 @@ impl CommerceBackendPaymentIntentStore for PostgresBackendPaymentIntentStore {
                        COALESCE(SUM(CAST(amount AS BIGINT)), 0)::TEXT AS bucket_amount
                 FROM commerce_payment_intent
                 WHERE tenant_id = CAST($1 AS TEXT)
-                  AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $3 IS NULL))
-                  AND ($4::text IS NULL OR LOWER(COALESCE(status, '')) = LOWER($4::text))
-                  AND ($5::text IS NULL OR owner_user_id = CAST($5 AS TEXT))
-                  AND ($6::text IS NULL OR order_id = CAST($6 AS TEXT))
-                  AND ($7::text IS NULL OR (
-                        LOWER(payment_intent_no) LIKE $7
-                        OR LOWER(order_id) LIKE $7
-                        OR LOWER(owner_user_id) LIKE $7
+                  AND organization_id = CAST($2 AS TEXT)
+                  AND ($3::text IS NULL OR LOWER(COALESCE(status, '')) = LOWER($3::text))
+                  AND ($4::text IS NULL OR owner_user_id = CAST($4 AS TEXT))
+                  AND ($5::text IS NULL OR order_id = CAST($5 AS TEXT))
+                  AND ($6::text IS NULL OR (
+                        LOWER(payment_intent_no) LIKE $6
+                        OR LOWER(order_id) LIKE $6
+                        OR LOWER(owner_user_id) LIKE $6
                   ))
-                  AND ($8::text IS NULL OR LOWER(provider_code) = LOWER($8::text))
-                  AND ($9::text IS NULL OR UPPER(currency_code) = UPPER($9::text))
-                  AND ($10::text IS NULL OR created_at >= CAST($10 AS TIMESTAMPTZ))
-                  AND ($11::text IS NULL OR created_at < CAST($11 AS TIMESTAMPTZ))
+                  AND ($7::text IS NULL OR LOWER(provider_code) = LOWER($7::text))
+                  AND ($8::text IS NULL OR UPPER(currency_code) = UPPER($8::text))
+                  AND ($9::text IS NULL OR created_at >= CAST($9 AS TIMESTAMPTZ))
+                  AND ($10::text IS NULL OR created_at < CAST($10 AS TIMESTAMPTZ))
                   AND deleted_at IS NULL
                 GROUP BY UPPER(currency_code), LOWER(COALESCE(status, ''))
                 "#,
             )
             .bind(&query.tenant_scope.tenant_id)
-            .bind(query.tenant_scope.organization_id.as_deref())
-            .bind(query.tenant_scope.organization_id.as_deref())
+            .bind(organization_id)
             .bind(query.status.as_deref())
             .bind(query.owner_user_id.as_deref())
             .bind(query.order_id.as_deref())
@@ -389,6 +401,12 @@ impl CommerceBackendPaymentIntentStore for PostgresBackendPaymentIntentStore {
         tenant_scope: TenantScope,
     ) -> CommerceBackendPaymentIntentFuture<'a, Option<BackendPaymentIntentView>> {
         Box::pin(async move {
+            let organization_id = tenant_scope
+                .organization_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("0");
             let row = sqlx::query(
                 r#"
                 SELECT id, tenant_id, organization_id, owner_user_id, order_id, payment_intent_no,
@@ -397,14 +415,13 @@ impl CommerceBackendPaymentIntentStore for PostgresBackendPaymentIntentStore {
                 FROM commerce_payment_intent
                 WHERE id = CAST($1 AS TEXT)
                   AND tenant_id = CAST($2 AS TEXT)
-                  AND ((organization_id = CAST($3 AS TEXT)) OR (organization_id = '0' AND $4 IS NULL))
+                  AND organization_id = CAST($3 AS TEXT)
                 LIMIT 1
                 "#,
             )
             .bind(&payment_intent_id)
             .bind(&tenant_scope.tenant_id)
-            .bind(tenant_scope.organization_id.as_deref())
-            .bind(tenant_scope.organization_id.as_deref())
+            .bind(organization_id)
             .fetch_optional(&self.pool)
             .await
             .map_err(|error| {

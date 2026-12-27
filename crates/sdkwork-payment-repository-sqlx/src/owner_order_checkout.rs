@@ -3,6 +3,7 @@
 //! Shared by payment and order app-api routers so `orders.payments.create` and `payments.create`
 //! return the same cashier parameters.
 use crate::load_default_notify_domain_postgres;
+use crate::shared::concrete_organization_scope;
 use crate::payment_domain_setting::resolve_h5_cashier_base_url_postgres;
 use crate::provider_account::{
     ensure_provider_account_matches, load_active_provider_account_for_channel_postgres,
@@ -717,12 +718,13 @@ async fn persist_attempt_payment_app_snapshot_postgres(
     binding: &ResolvedPaymentAppBinding,
     provider_account_id: Option<&str>,
 ) -> Result<(), CommerceServiceError> {
+    let organization_id = concrete_organization_scope(organization_id);
     sqlx::query(
         "UPDATE commerce_payment_attempt \
          SET app_identity_id = $2, provider_app_id = $3, merchant_id = $4, \
              payment_product = $5, provider_account_id = COALESCE($6, provider_account_id) \
          WHERE id = $1 AND tenant_id = $7 \
-           AND ((organization_id = CAST($8 AS TEXT)) OR (organization_id = '0' AND $8 IS NULL)) \
+           AND organization_id = CAST($8 AS TEXT) \
            AND deleted_at IS NULL",
     )
     .bind(&attempt.attempt_id)
@@ -747,11 +749,12 @@ async fn persist_attempt_provider_account_snapshot_postgres(
     organization_id: Option<&str>,
     provider_account_id: &str,
 ) -> Result<(), CommerceServiceError> {
+    let organization_id = concrete_organization_scope(organization_id);
     sqlx::query(
         "UPDATE commerce_payment_attempt \
          SET provider_account_id = COALESCE(provider_account_id, $2) \
          WHERE id = $1 AND tenant_id = $3 \
-           AND ((organization_id = CAST($4 AS TEXT)) OR (organization_id = '0' AND $4 IS NULL)) \
+           AND organization_id = CAST($4 AS TEXT) \
            AND deleted_at IS NULL",
     )
     .bind(&attempt.attempt_id)
@@ -876,8 +879,9 @@ async fn load_active_attempt_owner_user_id_postgres(
     order_id: &str,
     attempt_id: &str,
 ) -> Result<String, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(organization_id);
     let row = sqlx::query(
-        "SELECT owner_user_id FROM commerce_payment_attempt WHERE tenant_id = CAST($1 AS TEXT) AND ((organization_id = CAST($2 AS TEXT)) OR (organization_id = '0' AND $2 IS NULL)) AND order_id = CAST($3 AS TEXT) AND id = CAST($4 AS TEXT) AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing') AND deleted_at IS NULL",
+        "SELECT owner_user_id FROM commerce_payment_attempt WHERE tenant_id = CAST($1 AS TEXT) AND organization_id = CAST($2 AS TEXT) AND order_id = CAST($3 AS TEXT) AND id = CAST($4 AS TEXT) AND LOWER(COALESCE(status, '')) IN ('created', 'pending', 'processing') AND deleted_at IS NULL",
     )
     .bind(tenant_id)
     .bind(organization_id)
@@ -1106,19 +1110,19 @@ async fn load_checkout_scene_postgres(
     owner_user_id: &str,
     order_id: &str,
 ) -> Result<&'static str, CommerceServiceError> {
+    let organization_id = concrete_organization_scope(organization_id);
     let subject: Option<String> = sqlx::query_scalar(
         r#"
         SELECT o.subject
         FROM commerce_order o
         WHERE o.tenant_id = CAST($1 AS TEXT)
-          AND ((o.organization_id = CAST($2 AS TEXT)) OR (o.organization_id = '0' AND $3 IS NULL))
-          AND o.owner_user_id = CAST($4 AS TEXT)
-          AND o.id = CAST($5 AS TEXT)
+          AND o.organization_id = CAST($2 AS TEXT)
+          AND o.owner_user_id = CAST($3 AS TEXT)
+          AND o.id = CAST($4 AS TEXT)
         LIMIT 1
         "#,
     )
     .bind(tenant_id)
-    .bind(organization_id)
     .bind(organization_id)
     .bind(owner_user_id)
     .bind(order_id)

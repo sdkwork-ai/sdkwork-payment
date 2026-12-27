@@ -1556,7 +1556,7 @@ async fn persist_test_attempt_payment_metadata_postgres(
             updated_at = CAST($2 AS timestamptz)
         WHERE id = CAST($3 AS TEXT)
           AND tenant_id = CAST($4 AS TEXT)
-          AND ((organization_id = CAST($5 AS TEXT)) OR (organization_id = '0' AND $5 IS NULL))
+          AND organization_id = CAST($5 AS TEXT)
           AND deleted_at IS NULL
         "#,
     )
@@ -3407,7 +3407,7 @@ async fn load_test_attempt_for_check(
          FROM commerce_payment_attempt a \
          LEFT JOIN commerce_payment_intent i ON i.id = a.payment_intent_id AND i.tenant_id = a.tenant_id \
          WHERE a.tenant_id = CAST($1 AS TEXT) \
-           AND ((a.organization_id = CAST($2 AS TEXT)) OR (a.organization_id = '0' AND $2::text IS NULL)) \
+           AND a.organization_id = CAST($2 AS TEXT) \
            AND a.owner_user_id = CAST($3 AS TEXT) \
            AND a.payment_intent_id = CAST($4 AS TEXT) AND a.deleted_at IS NULL \
          ORDER BY a.created_at DESC, a.id DESC LIMIT 1",
