@@ -2410,7 +2410,6 @@ async fn load_testable_channel_catalog(
                      WHERE cx.tenant_id = c.tenant_id \
                        AND cx.organization_id = CAST($2 AS TEXT) \
                        AND cx.deleted_at IS NULL \
-                       AND cx.status = 'active' \
                        AND (cx.method_id = c.method_id OR (cx.method_id IS NULL AND c.method_id IS NULL AND LOWER(cx.provider_code) = LOWER(c.provider_code))) \
                  ) THEN CAST($2 AS TEXT) \
                  ELSE '0' \
