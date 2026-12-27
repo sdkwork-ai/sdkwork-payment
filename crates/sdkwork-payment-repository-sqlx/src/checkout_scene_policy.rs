@@ -38,8 +38,6 @@ pub async fn resolve_checkout_scene_product_postgres(
     os_family: &str,
     payment_method: &str,
 ) -> Result<Option<CheckoutSceneProduct>, CommerceServiceError> {
-    // Platform rows persist the sentinel organization scope so personal sessions
-    // match the platform defaults (DATABASE_SPEC DB090).
     let organization_id = organization_id
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -53,6 +51,72 @@ pub async fn resolve_checkout_scene_product_postgres(
             "scene, appArchitecture and paymentMethod are required to resolve a checkout product",
         ));
     }
+    if let Some(resolved) = load_active_checkout_scene_product_postgres(
+        pool,
+        tenant_id,
+        organization_id,
+        &scene,
+        &app_architecture,
+        &os_family,
+        &payment_method,
+    )
+    .await?
+    {
+        return Ok(Some(resolved));
+    }
+    if organization_id == "0" {
+        return Ok(None);
+    }
+    let configured: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM commerce_payment_checkout_scene_policy
+            WHERE tenant_id = CAST($1 AS TEXT)
+              AND organization_id = CAST($2 AS TEXT)
+              AND deleted_at IS NULL
+              AND LOWER(scene) = $3
+              AND LOWER(payment_method) = $4
+        )
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(organization_id)
+    .bind(&scene)
+    .bind(&payment_method)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| {
+        CommerceServiceError::storage(format!(
+            "failed to inspect organization checkout scene policy: {error}"
+        ))
+    })?;
+    if configured {
+        return Err(CommerceServiceError::conflict(
+            "organization checkout scene policy is configured but not active",
+        ));
+    }
+    load_active_checkout_scene_product_postgres(
+        pool,
+        tenant_id,
+        "0",
+        &scene,
+        &app_architecture,
+        &os_family,
+        &payment_method,
+    )
+    .await
+}
+
+async fn load_active_checkout_scene_product_postgres(
+    pool: &PgPool,
+    tenant_id: &str,
+    organization_id: &str,
+    scene: &str,
+    app_architecture: &str,
+    os_family: &str,
+    payment_method: &str,
+) -> Result<Option<CheckoutSceneProduct>, CommerceServiceError> {
     let row = sqlx::query(
         "SELECT product_code, \
                 CASE \
@@ -63,7 +127,7 @@ pub async fn resolve_checkout_scene_product_postgres(
                 priority \
          FROM commerce_payment_checkout_scene_policy \
          WHERE tenant_id = CAST($1 AS TEXT) \
-           AND (organization_id = CAST($2 AS TEXT) OR organization_id = '0') \
+           AND organization_id = CAST($2 AS TEXT) \
            AND deleted_at IS NULL \
            AND status = 'active' \
            AND LOWER(scene) = $3 \
@@ -75,7 +139,6 @@ pub async fn resolve_checkout_scene_product_postgres(
                     AND LOWER(COALESCE(NULLIF(os_family, ''), 'any')) = 'any') \
            ) \
          ORDER BY \
-           CASE WHEN organization_id = CAST($2 AS TEXT) THEN 0 ELSE 1 END ASC, \
            CASE \
                WHEN os_family IS NOT NULL AND os_family <> '' AND os_family <> 'any' THEN 0 \
                WHEN app_architecture IS NOT NULL AND app_architecture <> '' AND app_architecture <> 'any' THEN 1 \
@@ -87,10 +150,10 @@ pub async fn resolve_checkout_scene_product_postgres(
     )
     .bind(tenant_id)
     .bind(organization_id)
-    .bind(&scene)
-    .bind(&payment_method)
-    .bind(&app_architecture)
-    .bind(&os_family)
+    .bind(scene)
+    .bind(payment_method)
+    .bind(app_architecture)
+    .bind(os_family)
     .fetch_optional(pool)
     .await
     .map_err(|error| {

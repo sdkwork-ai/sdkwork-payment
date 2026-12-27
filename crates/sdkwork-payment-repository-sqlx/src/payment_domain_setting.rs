@@ -88,73 +88,96 @@ pub fn build_payment_domain_base_url(protocol: &str, hostname: &str, port: Optio
     }
 }
 
-/// Loads the active payment domain settings for a tenant scope. Resolution:
-/// exact organization row first, then the platform `'0'` row.
+/// Loads the active payment domain settings for a tenant scope.
+///
+/// The exact organization row is primary. Tenant-global `'0'` settings are
+/// read only when the organization has no configured row at all; a present
+/// organization row that is inactive fails closed (PAYMENT_SCOPE_SPEC §4).
 pub async fn load_payment_domain_setting_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
     organization_id: Option<&str>,
 ) -> Result<Option<PaymentDomainSettingView>, CommerceServiceError> {
-    load_payment_domain_setting_row_postgres(pool, tenant_id, organization_id)
-        .await
-        .map_err(|error| store_error("failed to load payment domain setting", error))
-}
-
-async fn load_payment_domain_setting_row_postgres(
-    pool: &Pool<Postgres>,
-    tenant_id: &str,
-    organization_id: Option<&str>,
-) -> Result<Option<PaymentDomainSettingView>, sqlx::Error> {
-    let organization_bind = organization_id
+    let organization_scope = organization_id
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(PLATFORM_ORGANIZATION_ID);
+    if organization_scope == PLATFORM_ORGANIZATION_ID {
+        return load_active_payment_domain_setting_for_exact_postgres(
+            pool,
+            tenant_id,
+            PLATFORM_ORGANIZATION_ID,
+        )
+        .await;
+    }
+    if let Some(setting) =
+        load_active_payment_domain_setting_for_exact_postgres(pool, tenant_id, organization_scope)
+            .await?
+    {
+        return Ok(Some(setting));
+    }
+    let configured: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1
+            FROM commerce_payment_domain_setting
+            WHERE tenant_id = CAST($1 AS TEXT)
+              AND organization_id = CAST($2 AS TEXT)
+              AND deleted_at IS NULL
+        )",
+    )
+    .bind(tenant_id)
+    .bind(organization_scope)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| store_error("failed to inspect payment domain setting scope", error))?;
+    if configured {
+        return Err(CommerceServiceError::conflict(
+            "organization payment domain setting is configured but not active",
+        ));
+    }
+    load_active_payment_domain_setting_for_exact_postgres(
+        pool,
+        tenant_id,
+        PLATFORM_ORGANIZATION_ID,
+    )
+    .await
+}
+
+async fn load_active_payment_domain_setting_for_exact_postgres(
+    pool: &Pool<Postgres>,
+    tenant_id: &str,
+    organization_id: &str,
+) -> Result<Option<PaymentDomainSettingView>, CommerceServiceError> {
     let row = sqlx::query(
         r#"
         SELECT id, tenant_id, organization_id, h5_protocol, h5_hostname, h5_port, h5_status
         FROM commerce_payment_domain_setting
         WHERE tenant_id = CAST($1 AS TEXT)
+          AND organization_id = CAST($2 AS TEXT)
           AND h5_status = 'active'
           AND deleted_at IS NULL
-          AND (organization_id = CAST($2 AS TEXT) OR organization_id = '0')
-        ORDER BY CASE WHEN organization_id = CAST($2 AS TEXT) THEN 0 ELSE 1 END,
-                 id ASC
+        ORDER BY id ASC
         LIMIT 1
         "#,
     )
     .bind(tenant_id)
-    .bind(organization_bind)
+    .bind(organization_id)
     .fetch_optional(pool)
-    .await?;
+    .await
+    .map_err(|error| store_error("failed to load payment domain setting", error))?;
     Ok(row.as_ref().map(payment_domain_setting_from_row))
 }
 
 /// Resolves the configured H5 cashier base origin, or `None` when no active
 /// setting exists (the caller falls back to the deployment default).
-///
-/// A deployment that has not yet applied the domain-settings migration has no
-/// table at all; checkout treats that exactly like an unconfigured scope
-/// instead of failing every payment, so the feature rolls out safely.
 pub async fn resolve_h5_cashier_base_url_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
     organization_id: Option<&str>,
 ) -> Result<Option<String>, CommerceServiceError> {
-    match load_payment_domain_setting_row_postgres(pool, tenant_id, organization_id).await {
-        Ok(setting) => Ok(setting.map(|value| value.h5_base_url)),
-        Err(error) if is_missing_settings_table(&error) => Ok(None),
-        Err(error) => Err(store_error("failed to resolve payment H5 domain", error)),
-    }
-}
-
-/// Whether the failure only proves the settings table has not been created yet
-/// (PostgreSQL undefined-table SQLSTATE 42P01).
-fn is_missing_settings_table(error: &sqlx::Error) -> bool {
-    matches!(
-        error,
-        sqlx::Error::Database(database)
-            if database.code().is_some_and(|code| code.as_ref() == "42P01")
-    )
+    Ok(load_payment_domain_setting_postgres(pool, tenant_id, organization_id)
+        .await?
+        .map(|value| value.h5_base_url))
 }
 
 /// Creates or updates the payment domain settings for a scope.

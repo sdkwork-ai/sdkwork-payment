@@ -98,6 +98,14 @@ pub(crate) async fn select_payment_channel_postgres(
                   AND rr.channel_id = c.id
                   AND rr.organization_id = '0'
                   AND CAST($3 AS TEXT) <> '0'
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM commerce_payment_route_rule org_rule
+                      WHERE org_rule.tenant_id = c.tenant_id
+                        AND org_rule.channel_id = c.id
+                        AND org_rule.organization_id = CAST($3 AS TEXT)
+                        AND org_rule.deleted_at IS NULL
+                  )
                   AND rr.status = 'active'
                   AND rr.deleted_at IS NULL
                   AND (rr.currency_code IS NULL OR UPPER(rr.currency_code) = UPPER(CAST($4 AS TEXT)))
@@ -131,6 +139,21 @@ pub(crate) async fn select_payment_channel_postgres(
                              p.id ASC
                     LIMIT 1
                   ), 1) = 1
+              -- An organization route-rule tier that is configured but has no
+              -- active applicable rule fails closed instead of silently
+              -- routing through the platform tier or default priority.
+              AND (
+                    CAST($3 AS TEXT) = '0'
+                    OR org_route.priority IS NOT NULL
+                    OR NOT EXISTS (
+                        SELECT 1
+                        FROM commerce_payment_route_rule configured_rule
+                        WHERE configured_rule.tenant_id = c.tenant_id
+                          AND configured_rule.channel_id = c.id
+                          AND configured_rule.organization_id = CAST($3 AS TEXT)
+                          AND configured_rule.deleted_at IS NULL
+                    )
+                  )
               -- Channel configuration resolves organization tier first; the
               -- platform tier participates only when the organization tier
               -- has no applicable channel (deterministic rank below).
@@ -418,6 +441,48 @@ mod tests {
 
         let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP SCHEMA IF EXISTS payment_channel_{}_org_inactive CASCADE",
+            std::process::id()
+        )))
+        .execute(&pool)
+        .await;
+    }
+
+    #[tokio::test]
+    async fn channel_selection_fails_closed_when_organization_route_rule_is_inactive() {
+        let Some(pool) = channel_scope_pool("org_route_inactive").await else {
+            return;
+        };
+        seed_channel_scope_fixture(&pool).await;
+        sqlx::query(
+            "INSERT INTO commerce_payment_route_rule \
+             (id, tenant_id, organization_id, rule_no, priority, channel_id, status) \
+             VALUES ('rr-a', '100001', 'org-a', 'org-a-route', 1, 'c-m-a', 'inactive')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed inactive organization route rule");
+
+        let mut tx = pool.begin().await.expect("begin");
+        let error = select_payment_channel_postgres(
+            &mut tx,
+            "100001",
+            Some("org-a"),
+            "wechat_pay",
+            "CNY",
+            "100",
+            Some("web"),
+        )
+        .await
+        .expect_err("inactive organization route rule must fail closed");
+        tx.rollback().await.expect("rollback");
+        assert!(
+            error.message().contains("no eligible channel"),
+            "unexpected error: {}",
+            error.message()
+        );
+
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA IF EXISTS payment_channel_{}_org_route_inactive CASCADE",
             std::process::id()
         )))
         .execute(&pool)

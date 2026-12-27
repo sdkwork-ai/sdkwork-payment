@@ -182,6 +182,50 @@ async fn organization_rules_override_but_inherit_platform_fallback() {
 }
 
 #[tokio::test]
+async fn inactive_organization_scene_policy_fails_closed() {
+    let Some(pool) = scene_pool("organization_inactive").await else {
+        return;
+    };
+    seed(&pool, "platform", "any", "any", "wechat_h5", 100).await;
+    sqlx::query(sqlx::AssertSqlSafe(
+        "INSERT INTO commerce_payment_checkout_scene_policy \
+         (id, tenant_id, organization_id, scene, app_architecture, os_family, payment_method, product_code, priority, status) \
+         VALUES ('org-specific', '100001', 'org-a', 'checkout', 'any', 'any', 'wechat', 'wechat_app', 200, 'inactive')"
+            .to_owned(),
+    ))
+    .execute(&pool)
+    .await
+    .expect("seed inactive organization policy");
+
+    let error = resolve_checkout_scene_product_postgres(
+        &pool,
+        "100001",
+        Some("org-a"),
+        "checkout",
+        "web",
+        "any",
+        "wechat",
+    )
+    .await
+    .expect_err("inactive organization scene policy must fail closed");
+    assert_eq!(error.code(), "conflict");
+
+    let other = resolve_checkout_scene_product_postgres(
+        &pool,
+        "100001",
+        Some("org-b"),
+        "checkout",
+        "web",
+        "any",
+        "wechat",
+    )
+    .await
+    .expect("organization without scene policy may fall back")
+    .expect("platform fallback");
+    assert_eq!(other.product_code, "wechat_h5");
+}
+
+#[tokio::test]
 async fn the_shipped_defaults_cover_every_supported_platform() {
     let Some(pool) = scene_pool("defaults").await else {
         return;

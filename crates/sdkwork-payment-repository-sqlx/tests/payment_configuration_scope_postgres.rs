@@ -10,8 +10,9 @@
 
 use sdkwork_payment_repository_sqlx::{
     delete_notify_domain_postgres, load_active_provider_account_postgres,
-    load_default_notify_domain_postgres, upsert_notify_domain_postgres,
-    PostgresCommercePaymentMethodStore, UpsertNotifyDomainCommand,
+    load_default_notify_domain_postgres, load_payment_domain_setting_postgres,
+    upsert_notify_domain_postgres, PostgresCommercePaymentMethodStore,
+    UpsertNotifyDomainCommand,
 };
 use sdkwork_payment_service::PaymentMethodListQuery;
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -243,14 +244,10 @@ async fn notify_domain_default_falls_back_to_platform_then_organization_scope_is
         .execute(&pool)
         .await
         .expect("deactivate organization default");
-    let fallback = load_default_notify_domain_postgres(&pool, TENANT, Some(ORG_A))
+    let error = load_default_notify_domain_postgres(&pool, TENANT, Some(ORG_A))
         .await
-        .expect("load fallback default")
-        .expect("platform default fallback exists");
-    assert_eq!(
-        fallback.id, "d-zero",
-        "organization login falls back to the active platform default when its own default is inapplicable"
-    );
+        .expect_err("inactive organization notify domain must fail closed");
+    assert_eq!(error.code(), "conflict");
 
     let denied = delete_notify_domain_postgres(&pool, TENANT, ORG_A, "d-b")
         .await
@@ -324,6 +321,37 @@ async fn seed_provider_account(
     .execute(pool)
     .await
     .expect("seed provider account");
+}
+
+#[tokio::test]
+async fn payment_domain_setting_fails_closed_for_inactive_organization_configuration() {
+    let Some(pool) = scope_pool("domain_setting").await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO commerce_payment_domain_setting \
+         (id, tenant_id, organization_id, h5_protocol, h5_hostname, h5_port, h5_status) \
+         VALUES ('ds-zero', $1, '0', 'https', 'zero.example.test', NULL, 'active'), \
+                ('ds-a', $1, $2, 'https', 'a.example.test', NULL, 'inactive')",
+    )
+    .bind(TENANT)
+    .bind(ORG_A)
+    .execute(&pool)
+    .await
+    .expect("seed payment domain settings");
+
+    let error = load_payment_domain_setting_postgres(&pool, TENANT, Some(ORG_A))
+        .await
+        .expect_err("inactive organization domain setting must fail closed");
+    assert_eq!(error.code(), "conflict");
+
+    let fallback = load_payment_domain_setting_postgres(&pool, TENANT, Some(ORG_B))
+        .await
+        .expect("organization without configured domain setting may fall back")
+        .expect("tenant-global active domain setting exists");
+    assert_eq!(fallback.id, "ds-zero");
+
+    drop_schema(pool, "domain_setting").await;
 }
 
 #[tokio::test]

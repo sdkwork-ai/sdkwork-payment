@@ -134,8 +134,11 @@ pub async fn resolve_refund_notify_url_postgres(
     .map(|urls| urls.refund))
 }
 
-/// Loads the active default notify domain for a tenant scope. Resolution:
-/// exact organization row first, then the platform `'0'` row.
+/// Loads the active default notify domain for a tenant scope. Resolution: the
+/// exact organization row is primary; tenant-global `'0'` fallback is read
+/// only when the organization has no configured notify-domain row at all. A
+/// present organization configuration that is inactive, disabled, or not the
+/// active default fails closed (PAYMENT_SCOPE_SPEC §4).
 pub async fn load_default_notify_domain_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
@@ -145,34 +148,75 @@ pub async fn load_default_notify_domain_postgres(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or("0");
-    let rows = sqlx::query(
+    let active_scope = if organization_scope == "0" {
+        "0"
+    } else {
+        organization_scope
+    };
+    let row = sqlx::query(
         r#"
         SELECT id, tenant_id, organization_id, protocol, hostname, port,
                is_default, status, sort_order
         FROM commerce_payment_notify_domain
         WHERE tenant_id = CAST($1 AS TEXT)
+          AND organization_id = CAST($3 AS TEXT)
           AND is_default
           AND status = 'active'
-          AND (
-                organization_id = CAST($2 AS TEXT)
-                OR (organization_id = '0' AND CAST($2 AS TEXT) <> '0')
-              )
           AND deleted_at IS NULL
-        ORDER BY CASE WHEN organization_id = CAST($2 AS TEXT) THEN 0 ELSE 1 END,
-                 sort_order ASC,
-                 id ASC
+        ORDER BY sort_order ASC, id ASC
         LIMIT 1
         "#,
     )
     .bind(tenant_id)
     .bind(organization_scope)
-    .fetch_all(pool)
+    .bind(active_scope)
+    .fetch_optional(pool)
     .await
     .map_err(|error| store_error("failed to load default notify domain", error))?;
-    let Some(row) = rows.first() else {
+    if let Some(row) = row {
+        return Ok(Some(notify_domain_from_row(&row)));
+    }
+    if organization_scope == "0" {
         return Ok(None);
-    };
-    Ok(Some(notify_domain_from_row(row)))
+    }
+    let organization_configured: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1
+            FROM commerce_payment_notify_domain
+            WHERE tenant_id = CAST($1 AS TEXT)
+              AND organization_id = CAST($2 AS TEXT)
+              AND deleted_at IS NULL
+        )",
+    )
+    .bind(tenant_id)
+    .bind(organization_scope)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| store_error("failed to inspect organization notify domain configuration", error))?;
+    if organization_configured {
+        return Err(CommerceServiceError::conflict(
+            "organization notify domain configuration is not an active default",
+        ));
+    }
+    let fallback = sqlx::query(
+        r#"
+        SELECT id, tenant_id, organization_id, protocol, hostname, port,
+               is_default, status, sort_order
+        FROM commerce_payment_notify_domain
+        WHERE tenant_id = CAST($1 AS TEXT)
+          AND organization_id = '0'
+          AND is_default
+          AND status = 'active'
+          AND deleted_at IS NULL
+        ORDER BY sort_order ASC, id ASC
+        LIMIT 1
+        "#,
+    )
+    .bind(tenant_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| store_error("failed to load fallback notify domain", error))?;
+    Ok(fallback.as_ref().map(notify_domain_from_row))
 }
 
 /// Lists active notify domains for the admin surface (exact org + platform).
