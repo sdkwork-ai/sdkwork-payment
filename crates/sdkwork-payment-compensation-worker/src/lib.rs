@@ -31,7 +31,7 @@ use sdkwork_payment_providers::{
 use sdkwork_payment_repository_sqlx::{
     claim_due_payment_attempts_postgres, claim_due_refunds_postgres,
     ingest_provider_refund_webhook_postgres, ingest_provider_webhook_postgres,
-    list_due_compensation_tenants_postgres, load_claim_attempt_provider_context_postgres,
+    list_due_compensation_partitions_postgres, load_claim_attempt_provider_context_postgres,
     load_payment_attempt_provider_context_by_id_scoped_postgres,
     load_provider_account_for_existing_payment_postgres, provider_account_binding,
     ClaimAttemptProviderContext, ClaimedPaymentAttempt, ClaimedRefund,
@@ -201,27 +201,29 @@ pub async fn run_payment_compensation_pass(
 ) -> CompensationPassReport {
     let mut report = CompensationPassReport::default();
     let now_seconds = chrono::Utc::now().timestamp();
-    let tenants = match list_due_compensation_tenants_postgres(
+    let partitions = match list_due_compensation_partitions_postgres(
         pool,
+        None,
         config.min_age_seconds,
         config.tenant_limit,
     )
     .await
     {
-        Ok(tenants) => tenants,
+        Ok(partitions) => partitions,
         Err(error) => {
             report.errors += 1;
-            tracing::warn!(error = %error.message(), "compensation tenant scan failed");
+            tracing::warn!(error = %error.message(), "compensation partition scan failed");
             return report;
         }
     };
-    for tenant_id in tenants {
+    for (tenant_id, organization_id) in partitions {
         report.tenants_scanned += 1;
         reconcile_tenant_attempts(
             pool,
             credentials,
             config,
             &tenant_id,
+            &organization_id,
             now_seconds,
             &mut report,
         )
@@ -231,6 +233,7 @@ pub async fn run_payment_compensation_pass(
             credentials,
             config,
             &tenant_id,
+            &organization_id,
             now_seconds,
             &mut report,
         )
@@ -244,13 +247,14 @@ async fn reconcile_tenant_attempts(
     credentials: &ProviderCredentialBundle,
     config: &PaymentCompensationWorkerConfig,
     tenant_id: &str,
+    organization_id: &str,
     now_seconds: i64,
     report: &mut CompensationPassReport,
 ) {
     let claimed = match claim_due_payment_attempts_postgres(
         pool,
         tenant_id,
-        None,
+        organization_id,
         config.attempts_per_tenant,
         now_seconds,
         config.min_age_seconds,
@@ -295,13 +299,14 @@ async fn reconcile_tenant_refunds(
     credentials: &ProviderCredentialBundle,
     config: &PaymentCompensationWorkerConfig,
     tenant_id: &str,
+    organization_id: &str,
     now_seconds: i64,
     report: &mut CompensationPassReport,
 ) {
     let claimed = match claim_due_refunds_postgres(
         pool,
         tenant_id,
-        None,
+        organization_id,
         config.refunds_per_tenant,
         now_seconds,
         config.min_age_seconds,
@@ -361,7 +366,23 @@ async fn reconcile_attempt(
     credentials: &ProviderCredentialBundle,
     attempt: &ClaimedPaymentAttempt,
 ) -> Result<bool, ReconcileError> {
-    let Some(context) = load_claim_attempt_provider_context_postgres(pool, &attempt.id).await?
+    let organization_id = attempt
+        .organization_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            ReconcileError::Failed(CommerceServiceError::validation(
+                "claimed payment attempt is missing its organization scope",
+            ))
+        })?;
+    let Some(context) = load_claim_attempt_provider_context_postgres(
+        pool,
+        &attempt.tenant_id,
+        organization_id,
+        &attempt.id,
+    )
+    .await?
     else {
         return Ok(false);
     };
@@ -585,11 +606,21 @@ async fn load_refund_provider_context(
     credentials: &ProviderCredentialBundle,
     refund: &ClaimedRefund,
 ) -> Result<RefundProviderContext, ReconcileError> {
+    let organization_id = refund
+        .organization_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            ReconcileError::ProviderUnavailable(
+                "claimed refund is missing its organization scope".to_owned(),
+            )
+        })?;
     let attempt =
         load_payment_attempt_provider_context_by_id_scoped_postgres(
             pool,
             &refund.tenant_id,
-            refund.organization_id.as_deref(),
+            Some(organization_id),
             &refund.payment_attempt_id,
         )
         .await?
@@ -599,7 +630,7 @@ async fn load_refund_provider_context(
     let account = resolve_account(
         pool,
         &refund.tenant_id,
-        refund.organization_id.as_deref(),
+        Some(organization_id),
         &refund.provider_code,
         attempt.provider_account_id.as_deref(),
         attempt.provider_app_id.as_deref(),
@@ -623,7 +654,7 @@ async fn load_refund_provider_context(
     let refund_notify_url = sdkwork_payment_repository_sqlx::resolve_refund_notify_url_postgres(
         pool,
         &refund.tenant_id,
-        refund.organization_id.as_deref(),
+        Some(organization_id),
         &refund.provider_code,
         credentials.webhook_base_url.as_deref(),
     )

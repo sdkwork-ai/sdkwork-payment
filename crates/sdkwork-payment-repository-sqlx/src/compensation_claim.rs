@@ -73,26 +73,27 @@ pub struct ClaimedRefund {
     pub reason_code: Option<String>,
 }
 
-/// Tenants that currently hold rows due for compensation, so the worker can
-/// run the per-tenant claim scans (which are index-servable) without a
-/// cross-tenant seq scan. Bounded; repeat passes cover overflow.
-pub async fn list_due_compensation_tenants_postgres(
+/// Bounded due compensation partitions `(tenant_id, organization_id)` so the
+/// worker claims each tenant/owner partition explicitly. An unset owner must
+/// never become a wildcard across organizations (PAYMENT_SCOPE_SPEC §5).
+pub async fn list_due_compensation_partitions_postgres(
     pool: &Pool<Postgres>,
+    tenant_filter: Option<&str>,
     min_age_seconds: i64,
     limit: i64,
-) -> Result<Vec<String>, CommerceServiceError> {
+) -> Result<Vec<(String, String)>, CommerceServiceError> {
     let min_age = chrono::Utc::now().timestamp() - min_age_seconds;
     let rows = sqlx::query(
         r#"
-        SELECT DISTINCT tenant_id FROM (
-            SELECT pa.tenant_id
+        SELECT DISTINCT tenant_id, organization_id FROM (
+            SELECT pa.tenant_id, pa.organization_id
             FROM commerce_payment_attempt pa
             WHERE pa.status IN ('pending', 'processing')
               AND EXTRACT(EPOCH FROM pa.created_at) <= $1
               AND (pa.expires_at IS NULL OR EXTRACT(EPOCH FROM pa.expires_at) > $1)
               AND pa.deleted_at IS NULL
             UNION
-            SELECT r.tenant_id
+            SELECT r.tenant_id, r.organization_id
             FROM commerce_refund r
             LEFT JOIN commerce_order o
               ON o.id = r.order_id
@@ -108,25 +109,25 @@ pub async fn list_due_compensation_tenants_postgres(
                   END) <= $1
               AND r.deleted_at IS NULL
             UNION
-            -- Settled attempts whose owning order never recorded success: the
-            -- cross-domain crash window the convergence sweep must recover.
-            SELECT pa.tenant_id
+            -- Settled attempts whose owning order never recorded success.
+            SELECT pa.tenant_id, pa.organization_id
             FROM commerce_payment_attempt pa
             JOIN commerce_order o
               ON o.id = pa.order_id
              AND o.tenant_id = pa.tenant_id
+             AND o.organization_id = pa.organization_id
             WHERE pa.status = 'succeeded'
               AND pa.deleted_at IS NULL
               AND COALESCE(o.payment_status, '') <> 'success'
               AND EXTRACT(EPOCH FROM pa.updated_at) <= $1
             UNION
-            -- Paid membership orders whose delivery never completed (the
-            -- fulfillment port failed after the order was marked paid).
-            SELECT pa.tenant_id
+            -- Paid membership orders whose delivery never completed.
+            SELECT pa.tenant_id, pa.organization_id
             FROM commerce_payment_attempt pa
             JOIN commerce_order o
               ON o.id = pa.order_id
              AND o.tenant_id = pa.tenant_id
+             AND o.organization_id = pa.organization_id
             WHERE pa.status = 'succeeded'
               AND pa.deleted_at IS NULL
               AND o.subject = 'membership'
@@ -140,18 +141,25 @@ pub async fn list_due_compensation_tenants_postgres(
                   )
               AND EXTRACT(EPOCH FROM pa.updated_at) <= $1
         ) due
-        ORDER BY tenant_id
-        LIMIT $2
+        WHERE ($2::text IS NULL OR tenant_id = CAST($2 AS TEXT))
+        ORDER BY tenant_id, organization_id
+        LIMIT $3
         "#,
     )
     .bind(min_age)
+    .bind(tenant_filter)
     .bind(limit)
     .fetch_all(pool)
     .await
-    .map_err(|error| store_error("failed to list compensation tenants", error))?;
+    .map_err(|error| store_error("failed to list compensation partitions", error))?;
     Ok(rows
         .iter()
-        .filter_map(|row| optional_string_cell(row, "tenant_id"))
+        .map(|row| {
+            (
+                string_cell(row, "tenant_id"),
+                string_cell(row, "organization_id"),
+            )
+        })
         .collect())
 }
 
@@ -162,7 +170,7 @@ pub async fn list_due_compensation_tenants_postgres(
 pub async fn claim_due_payment_attempts_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     limit: i64,
     now_seconds: i64,
     min_age_seconds: i64,
@@ -182,7 +190,7 @@ pub async fn claim_due_payment_attempts_postgres(
                CAST(COALESCE(pa.amount, 0) AS BIGINT)::TEXT AS amount, pa.currency_code
         FROM commerce_payment_attempt pa
         WHERE pa.tenant_id = CAST($1 AS TEXT)
-          AND (CAST($2 AS TEXT) IS NULL OR pa.organization_id = CAST($2 AS TEXT))
+          AND pa.organization_id = CAST($2 AS TEXT)
           AND pa.status IN ('pending', 'processing')
           AND (pa.expires_at IS NULL OR EXTRACT(EPOCH FROM pa.expires_at) > $3)
           AND EXTRACT(EPOCH FROM pa.created_at) <= $4
@@ -205,7 +213,7 @@ pub async fn claim_due_payment_attempts_postgres(
         .map(|row| ClaimedPaymentAttempt {
             id: string_cell(row, "id"),
             tenant_id: string_cell(row, "tenant_id"),
-            organization_id: optional_string_cell(row, "organization_id"),
+            organization_id: Some(string_cell(row, "organization_id")),
             owner_user_id: string_cell(row, "owner_user_id"),
             order_id: string_cell(row, "order_id"),
             payment_intent_id: string_cell(row, "payment_intent_id"),
@@ -226,10 +234,14 @@ pub async fn claim_due_payment_attempts_postgres(
             UPDATE commerce_payment_attempt
             SET status = 'processing', updated_at = NOW()
             WHERE id = ANY($1)
+              AND tenant_id = CAST($2 AS TEXT)
+              AND organization_id = CAST($3 AS TEXT)
               AND LOWER(COALESCE(status, '')) = 'pending'
             "#,
         )
         .bind(&fresh_ids)
+        .bind(tenant_id)
+        .bind(organization_id)
         .execute(&mut *tx)
         .await
         .map_err(|error| store_error("failed to mark claimed payment attempts", error))?;
@@ -284,7 +296,7 @@ pub async fn claim_due_payment_attempts_postgres(
 pub async fn claim_succeeded_unsettled_payment_attempts_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     limit: i64,
     now_seconds: i64,
     min_age_seconds: i64,
@@ -306,8 +318,9 @@ pub async fn claim_succeeded_unsettled_payment_attempts_postgres(
         JOIN commerce_order o
           ON o.id = pa.order_id
          AND o.tenant_id = pa.tenant_id
+         AND o.organization_id = pa.organization_id
         WHERE pa.tenant_id = CAST($1 AS TEXT)
-          AND (CAST($2 AS TEXT) IS NULL OR pa.organization_id = CAST($2 AS TEXT))
+          AND pa.organization_id = CAST($2 AS TEXT)
           AND pa.status = 'succeeded'
           AND pa.deleted_at IS NULL
           AND COALESCE(o.payment_status, '') <> 'success'
@@ -331,7 +344,7 @@ pub async fn claim_succeeded_unsettled_payment_attempts_postgres(
         .map(|row| ClaimedPaymentAttempt {
             id: string_cell(row, "id"),
             tenant_id: string_cell(row, "tenant_id"),
-            organization_id: optional_string_cell(row, "organization_id"),
+            organization_id: Some(string_cell(row, "organization_id")),
             owner_user_id: string_cell(row, "owner_user_id"),
             order_id: string_cell(row, "order_id"),
             payment_intent_id: string_cell(row, "payment_intent_id"),
@@ -368,7 +381,7 @@ pub async fn claim_succeeded_unsettled_payment_attempts_postgres(
 pub async fn claim_paid_unfulfilled_membership_attempts_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     limit: i64,
     now_seconds: i64,
     min_age_seconds: i64,
@@ -390,8 +403,9 @@ pub async fn claim_paid_unfulfilled_membership_attempts_postgres(
         JOIN commerce_order o
           ON o.id = pa.order_id
          AND o.tenant_id = pa.tenant_id
+         AND o.organization_id = pa.organization_id
         WHERE pa.tenant_id = CAST($1 AS TEXT)
-          AND (CAST($2 AS TEXT) IS NULL OR pa.organization_id = CAST($2 AS TEXT))
+          AND pa.organization_id = CAST($2 AS TEXT)
           AND pa.status = 'succeeded'
           AND pa.deleted_at IS NULL
           AND o.subject = 'membership'
@@ -423,7 +437,7 @@ pub async fn claim_paid_unfulfilled_membership_attempts_postgres(
         .map(|row| ClaimedPaymentAttempt {
             id: string_cell(row, "id"),
             tenant_id: string_cell(row, "tenant_id"),
-            organization_id: optional_string_cell(row, "organization_id"),
+            organization_id: Some(string_cell(row, "organization_id")),
             owner_user_id: string_cell(row, "owner_user_id"),
             order_id: string_cell(row, "order_id"),
             payment_intent_id: string_cell(row, "payment_intent_id"),
@@ -454,7 +468,7 @@ pub async fn claim_paid_unfulfilled_membership_attempts_postgres(
 pub async fn claim_succeeded_unsettled_refunds_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     limit: i64,
     now_seconds: i64,
     min_age_seconds: i64,
@@ -481,7 +495,7 @@ pub async fn claim_succeeded_unsettled_refunds_postgres(
          AND o.tenant_id = r.tenant_id
          AND o.organization_id = r.organization_id
         WHERE r.tenant_id = CAST($1 AS TEXT)
-          AND (CAST($2 AS TEXT) IS NULL OR r.organization_id = CAST($2 AS TEXT))
+          AND r.organization_id = CAST($2 AS TEXT)
           AND r.status = 'succeeded'
           AND r.deleted_at IS NULL
           AND COALESCE(o.refund_status, '') <> 'refunded'
@@ -503,7 +517,7 @@ pub async fn claim_succeeded_unsettled_refunds_postgres(
         .map(|row| ClaimedRefund {
             id: string_cell(row, "id"),
             tenant_id: string_cell(row, "tenant_id"),
-            organization_id: optional_string_cell(row, "organization_id"),
+            organization_id: Some(string_cell(row, "organization_id")),
             order_id: string_cell(row, "order_id"),
             payment_intent_id: string_cell(row, "payment_intent_id"),
             provider_code: string_cell(row, "provider_code"),
@@ -532,7 +546,7 @@ pub async fn claim_succeeded_unsettled_refunds_postgres(
 pub async fn claim_due_refunds_postgres(
     pool: &Pool<Postgres>,
     tenant_id: &str,
-    organization_id: Option<&str>,
+    organization_id: &str,
     limit: i64,
     now_seconds: i64,
     min_age_seconds: i64,
@@ -550,9 +564,12 @@ pub async fn claim_due_refunds_postgres(
                CAST(COALESCE(r.amount, 0) AS BIGINT)::TEXT AS amount,
                r.currency_code, r.request_no, r.idempotency_key, r.refund_reason_code
         FROM commerce_refund r
-        JOIN commerce_payment_attempt pa ON pa.id = r.payment_attempt_id
+        JOIN commerce_payment_attempt pa
+          ON pa.id = r.payment_attempt_id
+         AND pa.tenant_id = r.tenant_id
+         AND pa.organization_id = r.organization_id
         WHERE r.tenant_id = CAST($1 AS TEXT)
-          AND (CAST($2 AS TEXT) IS NULL OR r.organization_id = CAST($2 AS TEXT))
+          AND r.organization_id = CAST($2 AS TEXT)
           AND r.status IN ('submitted', 'processing')
           AND EXTRACT(EPOCH FROM r.created_at) <= $3
           AND r.deleted_at IS NULL
@@ -596,7 +613,7 @@ pub async fn claim_due_refunds_postgres(
         .map(|row| ClaimedRefund {
             id: string_cell(row, "id"),
             tenant_id: string_cell(row, "tenant_id"),
-            organization_id: optional_string_cell(row, "organization_id"),
+            organization_id: Some(string_cell(row, "organization_id")),
             order_id: string_cell(row, "order_id"),
             payment_intent_id: string_cell(row, "payment_intent_id"),
             provider_code: string_cell(row, "provider_code"),
@@ -621,10 +638,14 @@ pub async fn claim_due_refunds_postgres(
             UPDATE commerce_refund
             SET status = 'processing', updated_at = NOW()
             WHERE id = ANY($1)
+              AND tenant_id = CAST($2 AS TEXT)
+              AND organization_id = CAST($3 AS TEXT)
               AND LOWER(COALESCE(status, '')) = 'submitted'
             "#,
         )
         .bind(&submitted_ids)
+        .bind(tenant_id)
+        .bind(organization_id)
         .execute(&mut *tx)
         .await
         .map_err(|error| store_error("failed to mark claimed refunds", error))?;
@@ -670,6 +691,8 @@ pub async fn claim_due_refunds_postgres(
 /// account id, provider code, out-trade-no, native transaction id).
 pub async fn load_claim_attempt_provider_context_postgres(
     pool: &Pool<Postgres>,
+    tenant_id: &str,
+    organization_id: &str,
     attempt_id: &str,
 ) -> Result<Option<ClaimAttemptProviderContext>, CommerceServiceError> {
     let row = sqlx::query(
@@ -682,11 +705,15 @@ pub async fn load_claim_attempt_provider_context_postgres(
                pa.currency_code, pa.callback_payload
         FROM commerce_payment_attempt pa
         WHERE pa.id = CAST($1 AS TEXT)
+          AND pa.tenant_id = CAST($2 AS TEXT)
+          AND pa.organization_id = CAST($3 AS TEXT)
           AND pa.deleted_at IS NULL
         LIMIT 1
         "#,
     )
     .bind(attempt_id)
+    .bind(tenant_id)
+    .bind(organization_id)
     .fetch_optional(pool)
     .await
     .map_err(|error| store_error("failed to load claimed attempt provider context", error))?;
@@ -704,7 +731,7 @@ pub async fn load_claim_attempt_provider_context_postgres(
     Ok(Some(ClaimAttemptProviderContext {
         attempt_id: string_cell(&row, "id"),
         tenant_id: string_cell(&row, "tenant_id"),
-        organization_id: optional_string_cell(&row, "organization_id"),
+        organization_id: Some(string_cell(&row, "organization_id")),
         provider_code: string_cell(&row, "provider_code"),
         out_trade_no: string_cell(&row, "out_trade_no"),
         channel_id: optional_string_cell(&row, "channel_id"),
