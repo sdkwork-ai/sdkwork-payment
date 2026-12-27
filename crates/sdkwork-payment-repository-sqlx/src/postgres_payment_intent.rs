@@ -739,7 +739,18 @@ async fn load_payment_method_for_intent(
               AND m.tenant_id = CAST($2 AS TEXT)
               AND (
                     m.organization_id = CAST($3 AS TEXT)
-                    OR (m.organization_id = '0' AND CAST($3 AS TEXT) <> '0')
+                    OR (
+                        m.organization_id = '0'
+                        AND CAST($3 AS TEXT) <> '0'
+                        AND NOT EXISTS (
+                            SELECT 1
+                            FROM commerce_payment_method mo
+                            WHERE mo.tenant_id = CAST($2 AS TEXT)
+                              AND mo.organization_id = CAST($3 AS TEXT)
+                              AND mo.method_key = $1
+                              AND mo.deleted_at IS NULL
+                        )
+                    )
                   )
               AND m.deleted_at IS NULL
         ),
@@ -990,5 +1001,15 @@ mod tests {
             order_currency_code(&snapshot_with_currency(Some("  ".to_owned()))),
             "CNY"
         );
+    }
+
+    #[test]
+    fn payment_method_resolution_blocks_tenant_fallback_for_configured_organization_method() {
+        let source = include_str!("postgres_payment_intent.rs").replace("\r\n", "\n");
+        assert!(source.contains("FROM commerce_payment_method mo"));
+        assert!(source.contains("mo.tenant_id = CAST($2 AS TEXT)"));
+        assert!(source.contains("mo.organization_id = CAST($3 AS TEXT)"));
+        assert!(source.contains("mo.method_key = $1"));
+        assert!(source.contains("mo.deleted_at IS NULL"));
     }
 }

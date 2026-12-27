@@ -458,21 +458,6 @@ pub(crate) fn client_platform_for_payment_scene(scene: &str) -> String {
         other => other.to_owned(),
     }
 }
-/// Normalizes the organization scope for NOT NULL `organization_id` columns:
-/// tenant (personal) sessions carry no organization, persisted as the `"0"`
-/// sentinel so platform rows satisfy the NOT NULL constraint (mirrors the
-/// order-domain `normalize_organization_scope` behavior).
-pub(crate) fn organization_scope_bind(organization_id: &Option<String>) -> Option<String> {
-    Some(
-        organization_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("0")
-            .to_owned(),
-    )
-}
-
 /// Resolves the concrete non-null payment organization scope used by SQL
 /// predicates. A missing/blank scope maps to the tenant-global sentinel `"0"`
 /// only after the login boundary has proven tenant scope; an organization login

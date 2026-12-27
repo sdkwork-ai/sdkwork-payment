@@ -1126,7 +1126,7 @@ mod tests {
         assert!(order_query.ends_with("FOR UPDATE"));
         assert!(intent_query.contains("deleted_at IS NULL"));
         assert!(intent_query.ends_with("FOR UPDATE"));
-        assert!(attempt_query.contains("payment_intent_id = CAST($7 AS TEXT)"));
+        assert!(attempt_query.contains("payment_intent_id = CAST($6 AS TEXT)"));
         assert!(attempt_query.contains("deleted_at IS NULL"));
         assert!(attempt_query.contains("AT TIME ZONE 'UTC'"));
         assert!(attempt_query.ends_with("FOR UPDATE"));
@@ -1150,8 +1150,8 @@ mod tests {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        assert!(query.contains("($6::text IS NULL OR id = CAST($6 AS TEXT))"));
-        assert!(query.contains("($7::text IS NULL OR out_trade_no = CAST($7 AS TEXT))"));
+        assert!(query.contains("($5::text IS NULL OR id = CAST($5 AS TEXT))"));
+        assert!(query.contains("($6::text IS NULL OR out_trade_no = CAST($6 AS TEXT))"));
         assert!(query.contains("deleted_at IS NULL"));
         assert!(query.ends_with("ORDER BY id LIMIT 2"));
     }
