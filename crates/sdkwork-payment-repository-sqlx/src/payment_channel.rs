@@ -30,7 +30,18 @@ pub(crate) async fn select_payment_channel_postgres(
               AND tenant_id = CAST($2 AS TEXT)
               AND (
                     organization_id = CAST($3 AS TEXT)
-                    OR (organization_id = '0' AND CAST($3 AS TEXT) <> '0')
+                    OR (
+                        organization_id = '0'
+                        AND CAST($3 AS TEXT) <> '0'
+                        AND NOT EXISTS (
+                            SELECT 1
+                            FROM commerce_payment_method mo
+                            WHERE mo.tenant_id = CAST($2 AS TEXT)
+                              AND mo.organization_id = CAST($3 AS TEXT)
+                              AND mo.method_key = CAST($1 AS TEXT)
+                              AND mo.deleted_at IS NULL
+                        )
+                    )
                   )
               AND deleted_at IS NULL
             ORDER BY CASE
@@ -125,7 +136,19 @@ pub(crate) async fn select_payment_channel_postgres(
               -- has no applicable channel (deterministic rank below).
               AND (
                     c.organization_id = CAST($3 AS TEXT)
-                    OR (c.organization_id = '0' AND CAST($3 AS TEXT) <> '0')
+                    OR (
+                        c.organization_id = '0'
+                        AND CAST($3 AS TEXT) <> '0'
+                        AND NOT EXISTS (
+                            SELECT 1
+                            FROM commerce_payment_channel co
+                            WHERE co.tenant_id = CAST($2 AS TEXT)
+                              AND co.organization_id = CAST($3 AS TEXT)
+                              AND co.deleted_at IS NULL
+                              AND (co.method_id = m.id OR (co.method_id IS NULL AND LOWER(co.provider_code) = LOWER(m.provider_code)))
+                              AND UPPER(co.currency_code) = UPPER(CAST($4 AS TEXT))
+                        )
+                    )
                   )
               AND (c.provider_account_id IS NULL OR (
                     a.status = 'active'
@@ -355,6 +378,86 @@ mod tests {
 
         let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP SCHEMA IF EXISTS payment_channel_{}_tier CASCADE",
+            std::process::id()
+        )))
+        .execute(&pool)
+        .await;
+    }
+
+    #[tokio::test]
+    async fn channel_selection_fails_closed_when_organization_channel_is_configured_but_inactive() {
+        let Some(pool) = channel_scope_pool("org_inactive").await else {
+            return;
+        };
+        seed_channel_scope_fixture(&pool).await;
+        sqlx::query(
+            "UPDATE commerce_payment_channel SET status = 'inactive' WHERE id = 'c-m-a'",
+        )
+        .execute(&pool)
+        .await
+        .expect("deactivate organization channel");
+
+        let mut tx = pool.begin().await.expect("begin");
+        let error = select_payment_channel_postgres(
+            &mut tx,
+            "100001",
+            Some("org-a"),
+            "wechat_pay",
+            "CNY",
+            "100",
+            Some("web"),
+        )
+        .await
+        .expect_err("inactive organization channel must not fall back to tenant-global channel");
+        tx.rollback().await.expect("rollback");
+        assert!(
+            error.message().contains("no eligible channel"),
+            "unexpected error: {}",
+            error.message()
+        );
+
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA IF EXISTS payment_channel_{}_org_inactive CASCADE",
+            std::process::id()
+        )))
+        .execute(&pool)
+        .await;
+    }
+
+    #[tokio::test]
+    async fn channel_selection_fails_closed_when_organization_account_is_inactive() {
+        let Some(pool) = channel_scope_pool("org_account_inactive").await else {
+            return;
+        };
+        seed_channel_scope_fixture(&pool).await;
+        sqlx::query(
+            "UPDATE commerce_payment_provider_account SET status = 'inactive' WHERE id = 'pa-a'",
+        )
+        .execute(&pool)
+        .await
+        .expect("deactivate organization provider account");
+
+        let mut tx = pool.begin().await.expect("begin");
+        let error = select_payment_channel_postgres(
+            &mut tx,
+            "100001",
+            Some("org-a"),
+            "wechat_pay",
+            "CNY",
+            "100",
+            Some("web"),
+        )
+        .await
+        .expect_err("inactive organization account must not fall back to tenant-global channel");
+        tx.rollback().await.expect("rollback");
+        assert!(
+            error.message().contains("no eligible channel"),
+            "unexpected error: {}",
+            error.message()
+        );
+
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA IF EXISTS payment_channel_{}_org_account_inactive CASCADE",
             std::process::id()
         )))
         .execute(&pool)

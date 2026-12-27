@@ -48,7 +48,6 @@ const PROVIDER_ELIGIBILITY_FILTER_POSTGRES: &str = r#"
                   WHERE cx.tenant_id = m.tenant_id
                     AND cx.organization_id = CAST($2 AS TEXT)
                     AND (cx.method_id = m.id OR (cx.method_id IS NULL AND cx.provider_code = m.provider_code))
-                    AND cx.status = 'active'
                     AND cx.deleted_at IS NULL
               ) THEN CAST($2 AS TEXT)
               ELSE '0'
@@ -97,7 +96,18 @@ WITH scoped_methods AS (
     WHERE m.tenant_id = CAST($1 AS TEXT)
       AND (
             m.organization_id = CAST($2 AS TEXT)
-            OR (m.organization_id = '0' AND CAST($2 AS TEXT) <> '0')
+            OR (
+                m.organization_id = '0'
+                AND CAST($2 AS TEXT) <> '0'
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM commerce_payment_method mx
+                    WHERE mx.tenant_id = m.tenant_id
+                      AND mx.organization_id = CAST($2 AS TEXT)
+                      AND mx.method_key = m.method_key
+                      AND mx.deleted_at IS NULL
+                )
+            )
           )
       AND m.status = 'active'
       AND m.deleted_at IS NULL
@@ -131,7 +141,6 @@ SELECT
                     WHERE cx.tenant_id = m.tenant_id
                       AND cx.organization_id = CAST($2 AS TEXT)
                       AND (cx.method_id = m.id OR (cx.method_id IS NULL AND cx.provider_code = m.provider_code))
-                      AND cx.status = 'active'
                       AND cx.deleted_at IS NULL
                 ) THEN CAST($2 AS TEXT)
                 ELSE '0'

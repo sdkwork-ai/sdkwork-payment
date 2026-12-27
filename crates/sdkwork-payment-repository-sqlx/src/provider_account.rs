@@ -19,14 +19,11 @@ pub struct PaymentProviderAccountRecord {
     pub certificate: Option<String>,
     pub metadata: Value,
 }
-fn organization_scope_rank(requested: Option<&str>, actual: Option<&str>) -> u8 {
-    if requested.is_some() && actual == requested {
-        0
-    } else if actual == Some("0") {
-        1
-    } else {
-        2
-    }
+fn requested_organization_scope(organization_id: Option<&str>) -> &str {
+    organization_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("0")
 }
 impl std::fmt::Debug for PaymentProviderAccountRecord {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -95,23 +92,77 @@ pub async fn load_active_provider_account_postgres(
     organization_id: Option<&str>,
     provider_code: &str,
 ) -> Result<Option<PaymentProviderAccountRecord>, CommerceServiceError> {
+    let requested = requested_organization_scope(organization_id);
+    let org_rows = load_active_provider_account_rows_postgres(
+        pool,
+        tenant_id,
+        requested,
+        provider_code,
+    )
+    .await?;
+    match org_rows.as_slice() {
+        [] if requested != "0" => {
+            // A present organization configuration that is inactive, disabled,
+            // or soft-deleted is an organization configuration failure. It must
+            // fail closed instead of silently falling through to the tenant
+            // global merchant account (PAYMENT_SCOPE_SPEC.md section 4).
+            let configured: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1
+                    FROM commerce_payment_provider_account
+                    WHERE tenant_id = CAST($1 AS TEXT)
+                      AND organization_id = CAST($2 AS TEXT)
+                      AND LOWER(provider_code) = LOWER(CAST($3 AS TEXT))
+                      AND deleted_at IS NULL
+                )",
+            )
+            .bind(tenant_id)
+            .bind(requested)
+            .bind(provider_code)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| store_error("failed to inspect payment provider account scope", error))?;
+            if configured {
+                return Err(CommerceServiceError::conflict(
+                    "organization payment provider account is configured but not active",
+                ));
+            }
+            let fallback_rows =
+                load_active_provider_account_rows_postgres(pool, tenant_id, "0", provider_code)
+                    .await?;
+            match fallback_rows.as_slice() {
+                [] => Ok(None),
+                [row] => Ok(Some(hydrate_postgres(pool, row.clone()).await?)),
+                _ => Err(CommerceServiceError::conflict(
+                    "multiple active payment provider accounts require deterministic channel routing",
+                )),
+            }
+        }
+        [] => Ok(None),
+        [row] => Ok(Some(hydrate_postgres(pool, row.clone()).await?)),
+        _ => Err(CommerceServiceError::conflict(
+            "multiple active payment provider accounts require deterministic channel routing",
+        )),
+    }
+}
+
+async fn load_active_provider_account_rows_postgres(
+    pool: &Pool<Postgres>,
+    tenant_id: &str,
+    organization_id: &str,
+    provider_code: &str,
+) -> Result<Vec<PaymentProviderAccountRecord>, CommerceServiceError> {
     let rows = sqlx::query(
         r#"
         SELECT id, tenant_id, organization_id, provider_code, merchant_id, environment, secret_ref,
                webhook_secret_ref, certificate_ref, metadata
         FROM commerce_payment_provider_account
         WHERE tenant_id = CAST($1 AS TEXT)
-          AND (organization_id = CAST($2 AS TEXT) OR organization_id = '0')
+          AND organization_id = CAST($2 AS TEXT)
           AND LOWER(provider_code) = LOWER(CAST($3 AS TEXT))
           AND status = 'active'
           AND deleted_at IS NULL
-        ORDER BY CASE
-                     WHEN organization_id = CAST($2 AS TEXT) THEN 0
-                     WHEN organization_id = '0' THEN 1
-                     ELSE 2
-                 END,
-                 updated_at DESC,
-                 id DESC
+        ORDER BY updated_at DESC, id DESC
         LIMIT 2
         "#,
     )
@@ -121,25 +172,10 @@ pub async fn load_active_provider_account_postgres(
     .fetch_all(pool)
     .await
     .map_err(|error| store_error("failed to load payment provider account", error))?;
-    match rows.as_slice() {
-        [] => Ok(None),
-        [row] => Ok(Some(
-            hydrate_postgres(pool, map_provider_account_row_postgres(row)).await?,
-        )),
-        [first, second, ..] => {
-            let first = map_provider_account_row_postgres(first);
-            let second = map_provider_account_row_postgres(second);
-            if organization_scope_rank(organization_id, first.organization_id.as_deref())
-                < organization_scope_rank(organization_id, second.organization_id.as_deref())
-            {
-                Ok(Some(hydrate_postgres(pool, first).await?))
-            } else {
-                Err(CommerceServiceError::conflict(
-                    "multiple active payment provider accounts require deterministic channel routing",
-                ))
-            }
-        }
-    }
+    Ok(rows
+        .iter()
+        .map(map_provider_account_row_postgres)
+        .collect::<Vec<_>>())
 }
 
 /// Lists active provider accounts for `provider_code` across ALL tenants,
