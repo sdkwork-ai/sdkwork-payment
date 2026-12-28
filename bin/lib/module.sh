@@ -121,35 +121,24 @@ sdkwork_deploy_server() {
         || sdkwork_die "${SDKWORK_BIN_E_STATE}" "no sdkwork-payment-server-*.tar.gz in ${packages_dir}"
       [[ -n "${artifact}" ]] || sdkwork_die "${SDKWORK_BIN_E_STATE}" "no packaged artifact found in ${packages_dir}"
       sdkwork_log "deploying $(basename "${artifact}") -> ${host}:${SDKWORK_DEPLOY_PACKAGE_DIR}"
-      sdkwork_remote_parse "${host}"
-      if [[ "${SDKWORK_REMOTE_KIND}" == "ssh" ]]; then
-        sdkwork_run ssh -p "${SDKWORK_SSH_PORT}" "${SDKWORK_SSH_USER:+${SDKWORK_SSH_USER}@}${SDKWORK_SSH_HOST}" \
-          "mkdir -p '${SDKWORK_DEPLOY_PACKAGE_DIR}'"
-        sdkwork_run scp -P "${SDKWORK_SSH_PORT}" "${artifact}" "${SDKWORK_SSH_USER:+${SDKWORK_SSH_USER}@}${SDKWORK_SSH_HOST}:${SDKWORK_DEPLOY_PACKAGE_DIR}/"
-        sdkwork_remote "${host}" bash -lc "'
-          set -euo pipefail
-          pkg_dir="${SDKWORK_DEPLOY_PACKAGE_DIR}"
-          tarball="\${pkg_dir}/$(basename "${artifact}")"
-          staging="/opt/deploy/sdkwork-payment/staging"
-          rm -rf "${staging}"
-          mkdir -p "${staging}"
-          tar -xzf "\${tarball}" -C "\${staging}"
-          (cd "\${staging}"/* && ./install/install-ubuntu.sh)
-        '"
-      else
-        # wsl/local target: run the same steps directly.
-        sdkwork_remote "${host}" bash -lc "'
-          set -euo pipefail
-          pkg_dir="${SDKWORK_DEPLOY_PACKAGE_DIR}"
-          mkdir -p "\${pkg_dir}"
-          cp "${artifact}" "\${pkg_dir}/"
-          staging="/opt/deploy/sdkwork-payment/staging"
-          rm -rf "\${staging}"
-          mkdir -p "\${staging}"
-          tar -xzf "\${pkg_dir}/$(basename "${artifact}")" -C "\${staging}"
-          (cd "\${staging}"/* && ./install/install-ubuntu.sh)
-        '"
+      local stage="${SDKWORK_MODULE_ROOT}/target/bin-deploy-staging/$(sdkwork_utc_stamp)-$$"
+      sdkwork_local_run mkdir -p "${stage}"
+      sdkwork_local_run cp "${artifact}" "${stage}/"
+      if [[ -f "${artifact}.sha256" ]]; then
+        sdkwork_local_run cp "${artifact}.sha256" "${stage}/"
       fi
+      sdkwork_remote "${host}" mkdir -p "${SDKWORK_DEPLOY_PACKAGE_DIR}"
+      sdkwork_push_dir "${host}" "${stage}" "${SDKWORK_DEPLOY_PACKAGE_DIR}"
+      sdkwork_remote "${host}" bash -lc "'
+        set -euo pipefail
+        pkg_dir=${SDKWORK_DEPLOY_PACKAGE_DIR}
+        tarball=\"\${pkg_dir}/$(basename "${artifact}")\"
+        staging=/opt/deploy/sdkwork-payment/staging
+        rm -rf \"\${staging}\"
+        mkdir -p \"\${staging}\"
+        tar -xzf \"\${tarball}\" -C \"\${staging}\"
+        (cd \"\${staging}\"/* && ./install/install-ubuntu.sh)
+      '"
       sdkwork_service_enable_now "${host}" "${SDKWORK_DEPLOY_UNIT}"
       sdkwork_remote "${host}" systemctl is-active "${SDKWORK_DEPLOY_UNIT}"
       sdkwork_health_probe "${host}" "${SDKWORK_DEPLOY_HEALTH_URL}"
