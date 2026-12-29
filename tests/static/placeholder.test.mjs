@@ -32,6 +32,13 @@ async function readPaymentDdl() {
 test("payment seed profiles select a complete and safe environment template", async () => {
   const manifest = JSON.parse(await readSeed("seed.manifest.json"));
 
+  const sharedCatalogSeeds = [
+    "011_stablecoin_asset_catalog.sql",
+    "012_stablecoin_methods.sql",
+    "013_stablecoin_channels.sql",
+    "014_stablecoin_scene_policy.sql",
+    "015_adyen_catalog.sql",
+  ];
   assert.deepEqual(manifest.profiles.standard.common, [
     "001_payment_method_catalog.sql",
     "002_production_templates.sql",
@@ -40,6 +47,7 @@ test("payment seed profiles select a complete and safe environment template", as
     "008_production_recharge_checkout_wechat_pay.sql",
     "009_production_recharge_checkout_alipay.sql",
     "010_checkout_scene_policy.sql",
+    ...sharedCatalogSeeds,
   ]);
   assert.deepEqual(manifest.profiles.production.common, manifest.profiles.standard.common);
   assert.deepEqual(manifest.profiles.development.common, [
@@ -50,6 +58,7 @@ test("payment seed profiles select a complete and safe environment template", as
     "008_development_recharge_checkout_wechat_pay.sql",
     "009_development_recharge_checkout_alipay.sql",
     "010_checkout_scene_policy.sql",
+    ...sharedCatalogSeeds,
   ]);
   assert.deepEqual(manifest.profiles.test.common, [
     "001_payment_method_catalog.sql",
@@ -59,6 +68,7 @@ test("payment seed profiles select a complete and safe environment template", as
     "008_test_recharge_checkout_wechat_pay.sql",
     "009_test_recharge_checkout_alipay.sql",
     "010_checkout_scene_policy.sql",
+    ...sharedCatalogSeeds,
   ]);
 });
 

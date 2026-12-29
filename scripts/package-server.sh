@@ -9,6 +9,8 @@
 #   install/install-ubuntu.sh                    idempotent installer (systemd unit, /opt layout, --version gate)
 #   install/sdkwork-payment.service              systemd unit template
 #   config/env/payment.env.example               environment template (no secrets, no env-baked values)
+#   database/                                    database lifecycle module
+#   etc/oem/                                     repository OEM catalog beside the database module
 #   install-manifest.json                        machine-readable content manifest (generated digests)
 #
 # This script is the single packaging authority; bin/lib/module.sh's
@@ -78,6 +80,9 @@ if [[ "${OS_TAG}" == "linux" ]]; then
 fi
 
 log "assembling ${STAGING}"
+cp -R "${REPO_ROOT}/database" "${STAGING}/database"
+[[ -f "${REPO_ROOT}/etc/oem/oem.catalog.json" ]] || { echo "missing repository OEM catalog: ${REPO_ROOT}/etc/oem/oem.catalog.json" >&2; exit 1; }
+cp -R "${REPO_ROOT}/etc/oem" "${STAGING}/etc/oem"
 cp "${BINARY_SRC}" "${STAGING}/bin/${BINARY_NAME}${BINARY_SUFFIX}"
 strip "${STAGING}/bin/${BINARY_NAME}${BINARY_SUFFIX}" 2>/dev/null || log "strip unavailable; shipping unstripped binary"
 chmod 0755 "${STAGING}/bin/${BINARY_NAME}${BINARY_SUFFIX}"
@@ -135,11 +140,15 @@ BINARY_NAME="sdkwork-api-payment-standalone-gateway"
 
 id -u sdkwork >/dev/null 2>&1 || useradd --system --home-dir "${APP_ROOT}" --shell /usr/sbin/nologin sdkwork
 
-install -d -m 0755 -o sdkwork -g sdkwork "${APP_ROOT}/bin" "${APP_ROOT}/config/env" "${APP_ROOT}/data" "${APP_ROOT}/log"
+install -d -m 0755 -o sdkwork -g sdkwork "${APP_ROOT}/bin" "${APP_ROOT}/config/env" "${APP_ROOT}/data" "${APP_ROOT}/log" "${APP_ROOT}/database" "${APP_ROOT}/etc/oem"
 install -d -m 0750 -o root -g sdkwork /etc/sdkwork/payment
 install -d -m 0755 /opt/deploy/sdkwork-payment/packages
 
 install -m 0755 "${STAGING_DIR}/bin/${BINARY_NAME}" "${APP_ROOT}/bin/${BINARY_NAME}"
+cp -a "${STAGING_DIR}/database/." "${APP_ROOT}/database/"
+cp -a "${STAGING_DIR}/etc/oem/." "${APP_ROOT}/etc/oem/"
+chown -R root:root "${APP_ROOT}/database" "${APP_ROOT}/etc/oem"
+chmod -R go-w "${APP_ROOT}/database" "${APP_ROOT}/etc/oem"
 install -m 0644 "${STAGING_DIR}/install/sdkwork-payment.service" "${UNIT_FILE}"
 
 if [[ ! -f "${ENV_FILE}" ]]; then
@@ -160,6 +169,7 @@ fi
 cat > "${STAGING}/config/env/payment.env.example" <<'ENVTEMPLATE'
 # sdkwork-payment gateway environment (installed to /etc/sdkwork/payment/payment.env)
 SDKWORK_ENVIRONMENT=production
+SDKWORK_PAYMENT_APP_ROOT=/opt/sdkwork/payment
 SDKWORK_DATABASE_ENGINE=postgresql
 SDKWORK_DATABASE_HOST=127.0.0.1
 SDKWORK_DATABASE_PORT=5432
