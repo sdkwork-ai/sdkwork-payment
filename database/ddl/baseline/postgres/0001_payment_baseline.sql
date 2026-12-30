@@ -2163,31 +2163,7 @@ COMMIT;
 
 BEGIN;
 
-CREATE TABLE IF NOT EXISTS commerce_payment_deposit_address (
-    id                      TEXT PRIMARY KEY,
-    tenant_id               TEXT NOT NULL,
-    organization_id         TEXT NOT NULL DEFAULT '0',
-    provider_account_id     TEXT NULL,
-    asset_id                TEXT NOT NULL,
-    chain                   TEXT NOT NULL,
-    address                 TEXT NOT NULL,
-    memo                    TEXT NULL,
-    derivation_path         TEXT NULL,
-    allocated_attempt_id    TEXT NULL,
-    status                  TEXT NOT NULL DEFAULT 'active'
-                            CHECK (status IN ('active', 'allocated', 'used', 'retired')),
-    metadata                JSONB NOT NULL DEFAULT '{}'::jsonb,
-    version                 BIGINT NOT NULL DEFAULT 0,
-    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at              TIMESTAMPTZ NULL
-);
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_commerce_payment_deposit_address_chain_address
-    ON commerce_payment_deposit_address (tenant_id, organization_id, chain, address)
-    WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS idx_commerce_payment_deposit_address_asset_status
-    ON commerce_payment_deposit_address (tenant_id, organization_id, asset_id, status);
 
 COMMIT;
 
@@ -2261,33 +2237,7 @@ COMMIT;
 
 BEGIN;
 
-CREATE TABLE IF NOT EXISTS commerce_payment_chain_refund (
-    id                  TEXT PRIMARY KEY,
-    tenant_id           TEXT NOT NULL,
-    organization_id     TEXT NOT NULL DEFAULT '0',
-    payment_attempt_id  TEXT NULL,
-    chain_intent_id     TEXT NULL,
-    refund_no           TEXT NOT NULL,
-    asset_id            TEXT NOT NULL,
-    chain               TEXT NOT NULL,
-    destination_address TEXT NOT NULL,
-    amount_base_units   TEXT NOT NULL,
-    tx_hash             TEXT NULL,
-    status              TEXT NOT NULL DEFAULT 'requested'
-                        CHECK (status IN ('requested', 'submitted', 'confirmed', 'failed', 'rejected')),
-    reason              TEXT NULL,
-    metadata            JSONB NOT NULL DEFAULT '{}'::jsonb,
-    version             BIGINT NOT NULL DEFAULT 0,
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at          TIMESTAMPTZ NULL
-);
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_commerce_payment_chain_refund_no
-    ON commerce_payment_chain_refund (tenant_id, organization_id, refund_no)
-    WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS idx_commerce_payment_chain_refund_status
-    ON commerce_payment_chain_refund (tenant_id, organization_id, status);
 
 COMMIT;
 

@@ -45,9 +45,6 @@ tables:
   - name: commerce_payment_webhook_event
     lifecycle_status: active
     owner: sdkwork-payment
-  - name: commerce_payment_webhook_delivery
-    lifecycle_status: active
-    owner: sdkwork-payment
   - name: commerce_payment_reconciliation_run
     lifecycle_status: active
     owner: sdkwork-payment
@@ -84,12 +81,18 @@ tables:
   - name: commerce_payment_chain_intent
     lifecycle_status: active
     owner: sdkwork-payment
-  - name: commerce_payment_deposit_address
-    lifecycle_status: active
-    owner: sdkwork-payment
   - name: commerce_payment_chain_observation
     lifecycle_status: active
     owner: sdkwork-payment
-  - name: commerce_payment_chain_refund
+  - name: commerce_payment_merchant
+    lifecycle_status: active
+    owner: sdkwork-payment
+  - name: commerce_payment_app_identity
+    lifecycle_status: active
+    owner: sdkwork-payment
+  - name: commerce_payment_merchant_app_binding
+    lifecycle_status: active
+    owner: sdkwork-payment
+  - name: commerce_payment_binding_product
     lifecycle_status: active
     owner: sdkwork-payment

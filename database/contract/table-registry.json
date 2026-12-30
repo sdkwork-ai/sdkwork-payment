@@ -111,12 +111,6 @@
       "lifecycle_status": "active"
     },
     {
-      "table_name": "commerce_payment_webhook_delivery",
-      "owner": "sdkwork-payment",
-      "compliance_level": "L2",
-      "lifecycle_status": "active"
-    },
-    {
       "table_name": "commerce_payment_admin_audit_log",
       "owner": "sdkwork-payment",
       "compliance_level": "L2",
@@ -153,19 +147,31 @@
       "lifecycle_status": "active"
     },
     {
-      "table_name": "commerce_payment_deposit_address",
-      "owner": "sdkwork-payment",
-      "compliance_level": "L2",
-      "lifecycle_status": "active"
-    },
-    {
       "table_name": "commerce_payment_chain_observation",
       "owner": "sdkwork-payment",
       "compliance_level": "L2",
       "lifecycle_status": "active"
     },
     {
-      "table_name": "commerce_payment_chain_refund",
+      "table_name": "commerce_payment_merchant",
+      "owner": "sdkwork-payment",
+      "compliance_level": "L2",
+      "lifecycle_status": "active"
+    },
+    {
+      "table_name": "commerce_payment_app_identity",
+      "owner": "sdkwork-payment",
+      "compliance_level": "L2",
+      "lifecycle_status": "active"
+    },
+    {
+      "table_name": "commerce_payment_merchant_app_binding",
+      "owner": "sdkwork-payment",
+      "compliance_level": "L2",
+      "lifecycle_status": "active"
+    },
+    {
+      "table_name": "commerce_payment_binding_product",
       "owner": "sdkwork-payment",
       "compliance_level": "L2",
       "lifecycle_status": "active"
