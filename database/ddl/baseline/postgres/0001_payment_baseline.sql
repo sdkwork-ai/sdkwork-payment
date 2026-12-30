@@ -773,7 +773,7 @@ CREATE INDEX IF NOT EXISTS idx_commerce_payment_provider_status
     ON commerce_payment_provider (tenant_id, provider_code, status)
     WHERE deleted_at IS NULL;
 
--- folded migration: migrations/postgres/0002_provider_credentials.up.sql
+-- baseline legacy block: migrations/postgres/0002_provider_credentials.up.sql
 
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_commerce_payment_provider_credential_active
@@ -785,12 +785,12 @@ CREATE INDEX IF NOT EXISTS idx_commerce_payment_provider_credential_history
     ON commerce_payment_provider_credential
        (tenant_id, provider_account_id, credential_kind, version DESC);
 
--- folded migration: migrations/postgres/0003_certificate_encrypted_content.up.sql
+-- baseline legacy block: migrations/postgres/0003_certificate_encrypted_content.up.sql
 ALTER TABLE commerce_payment_certificate ADD COLUMN IF NOT EXISTS ciphertext TEXT;
 ALTER TABLE commerce_payment_certificate ADD COLUMN IF NOT EXISTS encryption_key_id TEXT;
 ALTER TABLE commerce_payment_certificate ADD COLUMN IF NOT EXISTS encryption_algorithm TEXT;
 
--- folded migration: migrations/postgres/0004_localized_display_names.up.sql
+-- baseline legacy block: migrations/postgres/0004_localized_display_names.up.sql
 -- Localized display-name maps for payment reference data.
 --
 -- Per DATABASE_SPEC.md §6.4.1 localized reference data is modeled as stable
@@ -801,7 +801,7 @@ ALTER TABLE commerce_payment_method ADD COLUMN IF NOT EXISTS display_name_i18n J
 ALTER TABLE commerce_payment_channel ADD COLUMN IF NOT EXISTS channel_name_i18n JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE commerce_payment_provider ADD COLUMN IF NOT EXISTS display_name_i18n JSONB NOT NULL DEFAULT '{}'::jsonb;
 
--- folded migration: migrations/postgres/0005_webhook_delivery_table.up.sql
+-- baseline legacy block: migrations/postgres/0005_webhook_delivery_table.up.sql
 -- Canonical webhook delivery table for provider callback ingestion.
 --
 -- The Cloud Router transit store (payment_callback_store) records each raw
@@ -818,7 +818,7 @@ CREATE INDEX IF NOT EXISTS idx_commerce_payment_webhook_delivery_nonce
     ON commerce_payment_webhook_delivery (tenant_id, provider_code, nonce)
     WHERE nonce IS NOT NULL;
 
--- folded migration: migrations/postgres/0006_provider_account_localized_names.up.sql
+-- baseline legacy block: migrations/postgres/0006_provider_account_localized_names.up.sql
 -- Localized account-name support for payment provider accounts.
 --
 -- Per DATABASE_SPEC.md §6.4.1 localized reference data is modeled as stable
