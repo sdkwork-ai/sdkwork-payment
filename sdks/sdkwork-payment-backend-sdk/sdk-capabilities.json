@@ -1,0 +1,900 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.sdk.capabilities",
+  "templateVersion": "1",
+  "sourceFingerprint": "sha256:8316721eea59cc266e8f0cd760177a9e8e65eb4c44d883b5a1ea1287500cfdbe",
+  "generatedBy": "sdkwork-specs/tools/sync-sdk-docs.mjs",
+  "sdkFamily": "sdkwork-payment-backend-sdk",
+  "sdkName": "sdkwork-payment-backend-sdk",
+  "title": "SDKWork Payment Backend API SDK",
+  "sdkOwner": "sdkwork-payment",
+  "apiAuthority": "sdkwork-payment-backend-api",
+  "apiPrefix": "/backend/v3/api",
+  "surface": "backend-api",
+  "protocol": "http-openapi",
+  "authModes": [
+    "dual-token"
+  ],
+  "primaryClient": null,
+  "packageName": "@sdkwork/payment-backend-sdk",
+  "languages": [
+    {
+      "language": "typescript",
+      "packageName": "@sdkwork/payment-backend-sdk",
+      "transportPackageName": "sdkwork-payment-backend-sdk-generated-typescript",
+      "workspace": "sdkwork-payment-backend-sdk-typescript",
+      "generatedOutput": "sdkwork-payment-backend-sdk-typescript/generated/server-openapi",
+      "generatedReadme": "sdkwork-payment-backend-sdk-typescript/generated/server-openapi/README.md",
+      "install": "npm install @sdkwork/payment-backend-sdk",
+      "status": "materialized",
+      "version": "1.0.0"
+    }
+  ],
+  "resources": [
+    {
+      "name": "payments.attempts",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "attempts.list",
+          "callPath": "payments.attempts.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/attempts",
+          "auth": "dual-token",
+          "summary": "Payment attempts list."
+        }
+      ]
+    },
+    {
+      "name": "payments.auditEvents",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "auditEvents.list",
+          "callPath": "payments.auditEvents.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/audit_events",
+          "auth": "dual-token",
+          "summary": "Payment admin audit trail list."
+        }
+      ]
+    },
+    {
+      "name": "payments.cashierTokenSettings",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "cashierTokenSettings.retrieve",
+          "callPath": "payments.cashierTokenSettings.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/cashier_token_settings",
+          "auth": "dual-token",
+          "summary": "Read the anonymous cashier key epoch"
+        },
+        {
+          "operationId": "cashierTokenSettings.update",
+          "callPath": "payments.cashierTokenSettings.update",
+          "action": "update",
+          "httpMethod": "PATCH",
+          "path": "/backend/v3/api/payments/cashier_token_settings",
+          "auth": "dual-token",
+          "summary": "Enable or disable the anonymous cashier"
+        },
+        {
+          "operationId": "cashierTokenSettings.rotate",
+          "callPath": "payments.cashierTokenSettings.rotate",
+          "action": "rotate",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/cashier_token_settings/rotate",
+          "auth": "dual-token",
+          "summary": "Rotate the anonymous cashier key epoch"
+        }
+      ]
+    },
+    {
+      "name": "payments.cashierTokenSettings.key",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "cashierTokenSettings.key.retrieve",
+          "callPath": "payments.cashierTokenSettings.key.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/cashier_token_settings/key",
+          "auth": "dual-token",
+          "summary": "Reveal the anonymous cashier signing key"
+        },
+        {
+          "operationId": "cashierTokenSettings.key.update",
+          "callPath": "payments.cashierTokenSettings.key.update",
+          "action": "update",
+          "httpMethod": "PUT",
+          "path": "/backend/v3/api/payments/cashier_token_settings/key",
+          "auth": "dual-token",
+          "summary": "Set the anonymous cashier signing key"
+        }
+      ]
+    },
+    {
+      "name": "payments.certificates",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "certificates.list",
+          "callPath": "payments.certificates.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/certificates",
+          "auth": "dual-token",
+          "summary": "Certificates list."
+        },
+        {
+          "operationId": "certificates.create",
+          "callPath": "payments.certificates.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/certificates",
+          "auth": "dual-token",
+          "summary": "Certificate create (upload/register PEM)."
+        },
+        {
+          "operationId": "certificates.retrieve",
+          "callPath": "payments.certificates.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/certificates/{certificateId}",
+          "auth": "dual-token",
+          "summary": "Certificate retrieve."
+        },
+        {
+          "operationId": "certificates.delete",
+          "callPath": "payments.certificates.delete",
+          "action": "delete",
+          "httpMethod": "DELETE",
+          "path": "/backend/v3/api/payments/certificates/{certificateId}",
+          "auth": "dual-token",
+          "summary": "Certificate delete."
+        }
+      ]
+    },
+    {
+      "name": "payments.channels",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "channels.list",
+          "callPath": "payments.channels.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/channels",
+          "auth": "dual-token",
+          "summary": "Payment channels list."
+        },
+        {
+          "operationId": "channels.create",
+          "callPath": "payments.channels.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/channels",
+          "auth": "dual-token",
+          "summary": "Payment channel create."
+        },
+        {
+          "operationId": "channels.update",
+          "callPath": "payments.channels.update",
+          "action": "update",
+          "httpMethod": "PATCH",
+          "path": "/backend/v3/api/payments/channels/{channelId}",
+          "auth": "dual-token",
+          "summary": "Payment channel update."
+        },
+        {
+          "operationId": "channels.delete",
+          "callPath": "payments.channels.delete",
+          "action": "delete",
+          "httpMethod": "DELETE",
+          "path": "/backend/v3/api/payments/channels/{channelId}",
+          "auth": "dual-token",
+          "summary": "Payment channel delete."
+        }
+      ]
+    },
+    {
+      "name": "payments.checkoutScenePolicies",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "checkoutScenePolicies.list",
+          "callPath": "payments.checkoutScenePolicies.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/checkout_scene_policies",
+          "auth": "dual-token",
+          "summary": "Checkout scene policy list."
+        },
+        {
+          "operationId": "checkoutScenePolicies.update",
+          "callPath": "payments.checkoutScenePolicies.update",
+          "action": "update",
+          "httpMethod": "PUT",
+          "path": "/backend/v3/api/payments/checkout_scene_policies/{policyId}",
+          "auth": "dual-token",
+          "summary": "Create or replace a checkout scene rule."
+        }
+      ]
+    },
+    {
+      "name": "payments.checkoutScenePolicy",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "checkoutScenePolicy.retrieve",
+          "callPath": "payments.checkoutScenePolicy.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/checkout_scene_policy/resolve",
+          "auth": "dual-token",
+          "summary": "Resolve the checkout product for a buyer context."
+        }
+      ]
+    },
+    {
+      "name": "payments.dev",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "dev.sandboxTrigger",
+          "callPath": "payments.dev.sandboxTrigger",
+          "action": "sandboxTrigger",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/dev/sandbox_trigger",
+          "auth": "dual-token",
+          "summary": "Sandbox event trigger (dev config)."
+        },
+        {
+          "operationId": "dev.refundTestPayment",
+          "callPath": "payments.dev.refundTestPayment",
+          "action": "refundTestPayment",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/dev/refund_test_payment",
+          "auth": "dual-token",
+          "summary": "Refund a settled dev test payment (dev config)."
+        },
+        {
+          "operationId": "dev.notificationTest",
+          "callPath": "payments.dev.notificationTest",
+          "action": "notificationTest",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/dev/notification_test",
+          "auth": "dual-token",
+          "summary": "Deliver a self-signed provider notification (dev config)."
+        },
+        {
+          "operationId": "dev.testPayments",
+          "callPath": "payments.dev.testPayments",
+          "action": "testPayments",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/dev/test_payments",
+          "auth": "dual-token",
+          "summary": "Create a test payment (dev config)."
+        },
+        {
+          "operationId": "dev.checkAttemptStatus",
+          "callPath": "payments.dev.checkAttemptStatus",
+          "action": "checkAttemptStatus",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/dev/check_attempt_status",
+          "auth": "dual-token",
+          "summary": "Check PSP payment status for a dev test payment (dev config)."
+        },
+        {
+          "operationId": "dev.settleTestPayment",
+          "callPath": "payments.dev.settleTestPayment",
+          "action": "settleTestPayment",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/dev/settle_test_payment",
+          "auth": "dual-token",
+          "summary": "Simulate settlement of a dev test payment (dev config)."
+        },
+        {
+          "operationId": "dev.cancelTestPayment",
+          "callPath": "payments.dev.cancelTestPayment",
+          "action": "cancelTestPayment",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/dev/cancel_test_payment",
+          "auth": "dual-token",
+          "summary": "Cancel a dev test payment (dev config)."
+        },
+        {
+          "operationId": "dev.webhookSignatureTest",
+          "callPath": "payments.dev.webhookSignatureTest",
+          "action": "webhookSignatureTest",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/dev/webhook_signature_test",
+          "auth": "dual-token",
+          "summary": "Webhook signature verification test (dev config)."
+        }
+      ]
+    },
+    {
+      "name": "payments.dev.testPaymentProducts",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "dev.testPaymentProducts.list",
+          "callPath": "payments.dev.testPaymentProducts.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/dev/test_payment_products",
+          "auth": "dual-token",
+          "summary": "List one-cent test coverage per provider product (dev config)."
+        }
+      ]
+    },
+    {
+      "name": "payments.domainSettings",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "domainSettings.retrieve",
+          "callPath": "payments.domainSettings.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/domain_settings",
+          "auth": "dual-token",
+          "summary": "Read the payment H5 domain settings"
+        },
+        {
+          "operationId": "domainSettings.update",
+          "callPath": "payments.domainSettings.update",
+          "action": "update",
+          "httpMethod": "PUT",
+          "path": "/backend/v3/api/payments/domain_settings",
+          "auth": "dual-token",
+          "summary": "Save the payment H5 domain settings"
+        }
+      ]
+    },
+    {
+      "name": "payments.intents",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "intents.list",
+          "callPath": "payments.intents.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/intents",
+          "auth": "dual-token",
+          "summary": "Payment intents list."
+        },
+        {
+          "operationId": "intents.retrieve",
+          "callPath": "payments.intents.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/intents/{paymentIntentId}",
+          "auth": "dual-token",
+          "summary": "Payment intent retrieve."
+        }
+      ]
+    },
+    {
+      "name": "payments.intents.events",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "intents.events.list",
+          "callPath": "payments.intents.events.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/intents/{paymentIntentId}/events",
+          "auth": "dual-token",
+          "summary": "Payment intent lifecycle events."
+        }
+      ]
+    },
+    {
+      "name": "payments.intents.summary",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "intents.summary.retrieve",
+          "callPath": "payments.intents.summary.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/intents/summary",
+          "auth": "dual-token",
+          "summary": "Payment intents summary."
+        }
+      ]
+    },
+    {
+      "name": "payments.merchantBindings",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "merchantBindings.list",
+          "callPath": "payments.merchantBindings.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/merchant_bindings",
+          "auth": "dual-token",
+          "summary": "Merchant bindings list."
+        },
+        {
+          "operationId": "merchantBindings.create",
+          "callPath": "payments.merchantBindings.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/merchant_bindings",
+          "auth": "dual-token",
+          "summary": "Merchant binding create."
+        },
+        {
+          "operationId": "merchantBindings.update",
+          "callPath": "payments.merchantBindings.update",
+          "action": "update",
+          "httpMethod": "PATCH",
+          "path": "/backend/v3/api/payments/merchant_bindings/{bindingId}",
+          "auth": "dual-token",
+          "summary": "Merchant binding update."
+        },
+        {
+          "operationId": "merchantBindings.delete",
+          "callPath": "payments.merchantBindings.delete",
+          "action": "delete",
+          "httpMethod": "DELETE",
+          "path": "/backend/v3/api/payments/merchant_bindings/{bindingId}",
+          "auth": "dual-token",
+          "summary": "Delete relationship resource."
+        }
+      ]
+    },
+    {
+      "name": "payments.methods",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "methods.list",
+          "callPath": "payments.methods.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/methods",
+          "auth": "dual-token",
+          "summary": "Payment methods list."
+        },
+        {
+          "operationId": "methods.create",
+          "callPath": "payments.methods.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/methods",
+          "auth": "dual-token",
+          "summary": "Payment method create."
+        },
+        {
+          "operationId": "methods.update",
+          "callPath": "payments.methods.update",
+          "action": "update",
+          "httpMethod": "PATCH",
+          "path": "/backend/v3/api/payments/methods/{methodKey}",
+          "auth": "dual-token",
+          "summary": "Payment method update."
+        }
+      ]
+    },
+    {
+      "name": "payments.notifyDomains",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "notifyDomains.list",
+          "callPath": "payments.notifyDomains.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/notify_domains",
+          "auth": "dual-token",
+          "summary": "List payment notify domains"
+        },
+        {
+          "operationId": "notifyDomains.create",
+          "callPath": "payments.notifyDomains.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/notify_domains",
+          "auth": "dual-token",
+          "summary": "Create payment notify domain"
+        },
+        {
+          "operationId": "notifyDomains.update",
+          "callPath": "payments.notifyDomains.update",
+          "action": "update",
+          "httpMethod": "PATCH",
+          "path": "/backend/v3/api/payments/notify_domains/{domainId}",
+          "auth": "dual-token",
+          "summary": "Update payment notify domain"
+        },
+        {
+          "operationId": "notifyDomains.delete",
+          "callPath": "payments.notifyDomains.delete",
+          "action": "delete",
+          "httpMethod": "DELETE",
+          "path": "/backend/v3/api/payments/notify_domains/{domainId}",
+          "auth": "dual-token",
+          "summary": "Delete payment notify domain"
+        }
+      ]
+    },
+    {
+      "name": "payments.paymentApps",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "paymentApps.list",
+          "callPath": "payments.paymentApps.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/payment_apps",
+          "auth": "dual-token",
+          "summary": "Payment application identities list."
+        },
+        {
+          "operationId": "paymentApps.create",
+          "callPath": "payments.paymentApps.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/payment_apps",
+          "auth": "dual-token",
+          "summary": "Payment application identity create."
+        },
+        {
+          "operationId": "paymentApps.update",
+          "callPath": "payments.paymentApps.update",
+          "action": "update",
+          "httpMethod": "PATCH",
+          "path": "/backend/v3/api/payments/payment_apps/{paymentAppId}",
+          "auth": "dual-token",
+          "summary": "Payment application identity update."
+        }
+      ]
+    },
+    {
+      "name": "payments.paymentMerchants",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "paymentMerchants.list",
+          "callPath": "payments.paymentMerchants.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/payment_merchants",
+          "auth": "dual-token",
+          "summary": "Payment merchants list."
+        }
+      ]
+    },
+    {
+      "name": "payments.providerAccounts",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "providerAccounts.list",
+          "callPath": "payments.providerAccounts.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/provider_accounts",
+          "auth": "dual-token",
+          "summary": "Provider accounts list."
+        },
+        {
+          "operationId": "providerAccounts.create",
+          "callPath": "payments.providerAccounts.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/provider_accounts",
+          "auth": "dual-token",
+          "summary": "Provider account create."
+        },
+        {
+          "operationId": "providerAccounts.update",
+          "callPath": "payments.providerAccounts.update",
+          "action": "update",
+          "httpMethod": "PATCH",
+          "path": "/backend/v3/api/payments/provider_accounts/{providerAccountId}",
+          "auth": "dual-token",
+          "summary": "Provider account update."
+        },
+        {
+          "operationId": "providerAccounts.delete",
+          "callPath": "payments.providerAccounts.delete",
+          "action": "delete",
+          "httpMethod": "DELETE",
+          "path": "/backend/v3/api/payments/provider_accounts/{providerAccountId}",
+          "auth": "dual-token",
+          "summary": "Provider account delete."
+        },
+        {
+          "operationId": "providerAccounts.test",
+          "callPath": "payments.providerAccounts.test",
+          "action": "test",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/provider_accounts/{providerAccountId}/test",
+          "auth": "dual-token",
+          "summary": "Provider account credential connectivity test."
+        }
+      ]
+    },
+    {
+      "name": "payments.providerAccounts.credentials",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "providerAccounts.credentials.retrieve",
+          "callPath": "payments.providerAccounts.credentials.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/provider_accounts/{providerAccountId}/credentials",
+          "auth": "dual-token",
+          "summary": "Provider account credentials read (masked previews)."
+        },
+        {
+          "operationId": "providerAccounts.credentials.rotate",
+          "callPath": "payments.providerAccounts.credentials.rotate",
+          "action": "rotate",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/provider_accounts/{providerAccountId}/credentials/rotate",
+          "auth": "dual-token",
+          "summary": "Provider account credential rotation."
+        }
+      ]
+    },
+    {
+      "name": "payments.reconciliationRuns",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "reconciliationRuns.list",
+          "callPath": "payments.reconciliationRuns.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/reconciliation_runs",
+          "auth": "dual-token",
+          "summary": "Reconciliation runs list."
+        },
+        {
+          "operationId": "reconciliationRuns.create",
+          "callPath": "payments.reconciliationRuns.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/reconciliation_runs",
+          "auth": "dual-token",
+          "summary": "Reconciliation run create."
+        },
+        {
+          "operationId": "reconciliationRuns.retrieve",
+          "callPath": "payments.reconciliationRuns.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/reconciliation_runs/{runId}",
+          "auth": "dual-token",
+          "summary": "Reconciliation run detail."
+        },
+        {
+          "operationId": "reconciliationRuns.execute",
+          "callPath": "payments.reconciliationRuns.execute",
+          "action": "execute",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/reconciliation_runs/{runId}/execute",
+          "auth": "dual-token",
+          "summary": "Reconciliation run execute."
+        }
+      ]
+    },
+    {
+      "name": "payments.refunds",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "refunds.list",
+          "callPath": "payments.refunds.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/refunds",
+          "auth": "dual-token",
+          "summary": "Refunds list."
+        },
+        {
+          "operationId": "refunds.create",
+          "callPath": "payments.refunds.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/refunds",
+          "auth": "dual-token",
+          "summary": "Refund create."
+        },
+        {
+          "operationId": "refunds.retrieve",
+          "callPath": "payments.refunds.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/refunds/{refundId}",
+          "auth": "dual-token",
+          "summary": "Refund retrieve."
+        },
+        {
+          "operationId": "refunds.retry",
+          "callPath": "payments.refunds.retry",
+          "action": "retry",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/refunds/{refundId}/retry",
+          "auth": "dual-token",
+          "summary": "Refund provider submission retry."
+        }
+      ]
+    },
+    {
+      "name": "payments.refunds.summary",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "refunds.summary.retrieve",
+          "callPath": "payments.refunds.summary.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/refunds/summary",
+          "auth": "dual-token",
+          "summary": "Refunds summary."
+        }
+      ]
+    },
+    {
+      "name": "payments.routeRules",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "routeRules.list",
+          "callPath": "payments.routeRules.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/route_rules",
+          "auth": "dual-token",
+          "summary": "Route rules list."
+        },
+        {
+          "operationId": "routeRules.create",
+          "callPath": "payments.routeRules.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/route_rules",
+          "auth": "dual-token",
+          "summary": "Route rule create."
+        },
+        {
+          "operationId": "routeRules.update",
+          "callPath": "payments.routeRules.update",
+          "action": "update",
+          "httpMethod": "PATCH",
+          "path": "/backend/v3/api/payments/route_rules/{routeRuleId}",
+          "auth": "dual-token",
+          "summary": "Route rule update."
+        },
+        {
+          "operationId": "routeRules.delete",
+          "callPath": "payments.routeRules.delete",
+          "action": "delete",
+          "httpMethod": "DELETE",
+          "path": "/backend/v3/api/payments/route_rules/{routeRuleId}",
+          "auth": "dual-token",
+          "summary": "Route rule delete."
+        }
+      ]
+    },
+    {
+      "name": "payments.subMerchants",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "subMerchants.list",
+          "callPath": "payments.subMerchants.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/sub_merchants",
+          "auth": "dual-token",
+          "summary": "Sub-merchants list (ISV/partner mode only)."
+        },
+        {
+          "operationId": "subMerchants.create",
+          "callPath": "payments.subMerchants.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/sub_merchants",
+          "auth": "dual-token",
+          "summary": "Sub-merchant create (ISV/partner mode only)."
+        },
+        {
+          "operationId": "subMerchants.retrieve",
+          "callPath": "payments.subMerchants.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/sub_merchants/{subMerchantId}",
+          "auth": "dual-token",
+          "summary": "Sub-merchant retrieve."
+        },
+        {
+          "operationId": "subMerchants.update",
+          "callPath": "payments.subMerchants.update",
+          "action": "update",
+          "httpMethod": "PATCH",
+          "path": "/backend/v3/api/payments/sub_merchants/{subMerchantId}",
+          "auth": "dual-token",
+          "summary": "Sub-merchant update."
+        },
+        {
+          "operationId": "subMerchants.delete",
+          "callPath": "payments.subMerchants.delete",
+          "action": "delete",
+          "httpMethod": "DELETE",
+          "path": "/backend/v3/api/payments/sub_merchants/{subMerchantId}",
+          "auth": "dual-token",
+          "summary": "Sub-merchant delete."
+        }
+      ]
+    },
+    {
+      "name": "payments.webhookEvents",
+      "tag": "payments",
+      "operations": [
+        {
+          "operationId": "webhookEvents.list",
+          "callPath": "payments.webhookEvents.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/backend/v3/api/payments/webhook_events",
+          "auth": "dual-token",
+          "summary": "Webhook events list."
+        },
+        {
+          "operationId": "webhookEvents.replay",
+          "callPath": "payments.webhookEvents.replay",
+          "action": "replay",
+          "httpMethod": "POST",
+          "path": "/backend/v3/api/payments/webhook_events/{eventId}/replay",
+          "auth": "dual-token",
+          "summary": "Webhook event replay."
+        }
+      ]
+    }
+  ],
+  "dependencies": [],
+  "docs": {
+    "readme": "README.md",
+    "agents": "AGENTS.md",
+    "capabilities": "sdk-capabilities.json",
+    "skill": "skills/payment-backend-sdk-integration/SKILL.md",
+    "repoIndex": "sdks/README.md",
+    "generatedReadmes": [
+      "sdkwork-payment-backend-sdk-typescript/generated/server-openapi/README.md"
+    ]
+  },
+  "regenerate": {
+    "generate": "node sdks/sdkwork-payment-backend-sdk/bin/generate-sdk.mjs",
+    "syncDocs": "node ../sdkwork-specs/tools/sync-sdk-docs.mjs --repo .",
+    "checkDocs": "node ../sdkwork-specs/tools/check-sdk-docs-standard.mjs --repo .",
+    "verify": []
+  },
+  "constraints": [
+    "no-raw-http-for-missing-methods",
+    "no-generated-output-edits",
+    "no-local-dto-forks",
+    "no-manual-auth-headers",
+    "no-tenant-selector-parameters",
+    "no-client-generated-trace-id",
+    "no-dependency-api-regeneration",
+    "no-backend-sdk-outside-backend-admin",
+    "no-hardcoded-credentials"
+  ]
+}

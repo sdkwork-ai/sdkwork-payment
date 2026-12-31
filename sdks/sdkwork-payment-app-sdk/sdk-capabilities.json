@@ -1,0 +1,282 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.sdk.capabilities",
+  "templateVersion": "1",
+  "sourceFingerprint": "sha256:e5aef0e1b8f197b85104d25802a107e507cd51012e5345c6bccbb82157c8e228",
+  "generatedBy": "sdkwork-specs/tools/sync-sdk-docs.mjs",
+  "sdkFamily": "sdkwork-payment-app-sdk",
+  "sdkName": "sdkwork-payment-app-sdk",
+  "title": "SDKWork Payment App API SDK",
+  "sdkOwner": "sdkwork-payment",
+  "apiAuthority": "sdkwork-payment-app-api",
+  "apiPrefix": "/app/v3/api",
+  "surface": "app-api",
+  "protocol": "http-openapi",
+  "authModes": [
+    "dual-token"
+  ],
+  "primaryClient": null,
+  "packageName": "@sdkwork/payment-app-sdk",
+  "languages": [
+    {
+      "language": "typescript",
+      "packageName": "@sdkwork/payment-app-sdk",
+      "transportPackageName": "sdkwork-payment-app-sdk-generated-typescript",
+      "workspace": "sdkwork-payment-app-sdk-typescript",
+      "generatedOutput": "sdkwork-payment-app-sdk-typescript/generated/server-openapi",
+      "generatedReadme": "sdkwork-payment-app-sdk-typescript/generated/server-openapi/README.md",
+      "install": "npm install @sdkwork/payment-app-sdk",
+      "status": "materialized",
+      "version": "0.1.0"
+    }
+  ],
+  "resources": [
+    {
+      "name": "commerce.payments",
+      "tag": "commerce",
+      "operations": [
+        {
+          "operationId": "payments.create",
+          "callPath": "commerce.payments.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/app/v3/api/payments",
+          "auth": "dual-token",
+          "summary": "Create a payment."
+        },
+        {
+          "operationId": "payments.reconcile",
+          "callPath": "commerce.payments.reconcile",
+          "action": "reconcile",
+          "httpMethod": "POST",
+          "path": "/app/v3/api/payments/reconcile",
+          "auth": "dual-token",
+          "summary": "Resolve the latest local payment record."
+        },
+        {
+          "operationId": "payments.close",
+          "callPath": "commerce.payments.close",
+          "action": "close",
+          "httpMethod": "POST",
+          "path": "/app/v3/api/payments/{paymentId}/close",
+          "auth": "dual-token",
+          "summary": "Close a payment."
+        }
+      ]
+    },
+    {
+      "name": "commerce.payments.attempts",
+      "tag": "commerce",
+      "operations": [
+        {
+          "operationId": "payments.attempts.retrieve",
+          "callPath": "commerce.payments.attempts.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/app/v3/api/payments/attempts/{paymentAttemptId}",
+          "auth": "dual-token",
+          "summary": "Retrieve a payment attempt."
+        }
+      ]
+    },
+    {
+      "name": "commerce.payments.checkout",
+      "tag": "commerce",
+      "operations": [
+        {
+          "operationId": "payments.checkout.retrieve",
+          "callPath": "commerce.payments.checkout.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/app/v3/api/payments/checkout/{paymentId}",
+          "auth": "dual-token",
+          "summary": "Retrieve payment checkout data."
+        }
+      ]
+    },
+    {
+      "name": "commerce.payments.intents",
+      "tag": "commerce",
+      "operations": [
+        {
+          "operationId": "payments.intents.create",
+          "callPath": "commerce.payments.intents.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/app/v3/api/payments/intents",
+          "auth": "dual-token",
+          "summary": "Create a payment intent."
+        },
+        {
+          "operationId": "payments.intents.retrieve",
+          "callPath": "commerce.payments.intents.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/app/v3/api/payments/intents/{paymentIntentId}",
+          "auth": "dual-token",
+          "summary": "Retrieve a payment intent."
+        },
+        {
+          "operationId": "payments.intents.cancel",
+          "callPath": "commerce.payments.intents.cancel",
+          "action": "cancel",
+          "httpMethod": "POST",
+          "path": "/app/v3/api/payments/intents/{paymentIntentId}/cancel",
+          "auth": "dual-token",
+          "summary": "Cancel a payment intent."
+        }
+      ]
+    },
+    {
+      "name": "commerce.payments.intents.attempts",
+      "tag": "commerce",
+      "operations": [
+        {
+          "operationId": "payments.intents.attempts.create",
+          "callPath": "commerce.payments.intents.attempts.create",
+          "action": "create",
+          "httpMethod": "POST",
+          "path": "/app/v3/api/payments/intents/{paymentIntentId}/attempts",
+          "auth": "dual-token",
+          "summary": "Create a payment attempt."
+        }
+      ]
+    },
+    {
+      "name": "commerce.payments.methods",
+      "tag": "commerce",
+      "operations": [
+        {
+          "operationId": "payments.methods.list",
+          "callPath": "commerce.payments.methods.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/app/v3/api/payments/methods",
+          "auth": "dual-token",
+          "summary": "List available payment methods."
+        }
+      ]
+    },
+    {
+      "name": "commerce.payments.records",
+      "tag": "commerce",
+      "operations": [
+        {
+          "operationId": "payments.records.list",
+          "callPath": "commerce.payments.records.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/app/v3/api/payments/records",
+          "auth": "dual-token",
+          "summary": "List payment records."
+        },
+        {
+          "operationId": "payments.records.retrieve",
+          "callPath": "commerce.payments.records.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/app/v3/api/payments/records/{paymentId}",
+          "auth": "dual-token",
+          "summary": "Retrieve a payment record."
+        }
+      ]
+    },
+    {
+      "name": "commerce.payments.statistics.summary",
+      "tag": "commerce",
+      "operations": [
+        {
+          "operationId": "payments.statistics.summary.retrieve",
+          "callPath": "commerce.payments.statistics.summary.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/app/v3/api/payments/statistics/summary",
+          "auth": "dual-token",
+          "summary": "Retrieve the payment statistics summary."
+        }
+      ]
+    },
+    {
+      "name": "commerce.payments.status",
+      "tag": "commerce",
+      "operations": [
+        {
+          "operationId": "payments.status.retrieve",
+          "callPath": "commerce.payments.status.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/app/v3/api/payments/status/{paymentId}",
+          "auth": "dual-token",
+          "summary": "Retrieve payment status."
+        }
+      ]
+    },
+    {
+      "name": "commerce.payments.status.outTradeNo",
+      "tag": "commerce",
+      "operations": [
+        {
+          "operationId": "payments.status.outTradeNo.retrieve",
+          "callPath": "commerce.payments.status.outTradeNo.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/app/v3/api/payments/status/out_trade_no/{outTradeNo}",
+          "auth": "dual-token",
+          "summary": "Retrieve payment status by provider trade number."
+        }
+      ]
+    },
+    {
+      "name": "commerce.refunds",
+      "tag": "commerce",
+      "operations": [
+        {
+          "operationId": "refunds.list",
+          "callPath": "commerce.refunds.list",
+          "action": "list",
+          "httpMethod": "GET",
+          "path": "/app/v3/api/refunds",
+          "auth": "dual-token",
+          "summary": "List refunds."
+        },
+        {
+          "operationId": "refunds.retrieve",
+          "callPath": "commerce.refunds.retrieve",
+          "action": "retrieve",
+          "httpMethod": "GET",
+          "path": "/app/v3/api/refunds/{refundId}",
+          "auth": "dual-token",
+          "summary": "Retrieve a refund."
+        }
+      ]
+    }
+  ],
+  "dependencies": [],
+  "docs": {
+    "readme": "README.md",
+    "agents": "AGENTS.md",
+    "capabilities": "sdk-capabilities.json",
+    "skill": "skills/payment-app-sdk-integration/SKILL.md",
+    "repoIndex": "sdks/README.md",
+    "generatedReadmes": [
+      "sdkwork-payment-app-sdk-typescript/generated/server-openapi/README.md"
+    ]
+  },
+  "regenerate": {
+    "generate": null,
+    "syncDocs": "node ../sdkwork-specs/tools/sync-sdk-docs.mjs --repo .",
+    "checkDocs": "node ../sdkwork-specs/tools/check-sdk-docs-standard.mjs --repo .",
+    "verify": []
+  },
+  "constraints": [
+    "no-raw-http-for-missing-methods",
+    "no-generated-output-edits",
+    "no-local-dto-forks",
+    "no-manual-auth-headers",
+    "no-tenant-selector-parameters",
+    "no-client-generated-trace-id",
+    "no-dependency-api-regeneration",
+    "no-backend-sdk-outside-backend-admin",
+    "no-hardcoded-credentials"
+  ]
+}
