@@ -10,7 +10,7 @@
     "appType": "APP_REACT",
     "versionSource": "package.json",
     "identifiers": {
-      "desktopAppId": "com.sdkwork.payment.pc.desktop",
+      "desktopAppId": "com.sdkwork.payment.pc",
       "containerImage": "registry.sdkwork.com/apps/sdkwork-payment-pc"
     },
     "officialWebsiteUrl": "https://sdkwork.com/apps/sdkwork-payment-pc"

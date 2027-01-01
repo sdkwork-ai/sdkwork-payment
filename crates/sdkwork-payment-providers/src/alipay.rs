@@ -2,7 +2,6 @@ use std::fmt;
 use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use chrono::Local;
 use rsa::pkcs1v15::{Signature, SigningKey, VerifyingKey};
 use rsa::pkcs8::DecodePublicKey;
 use rsa::signature::{SignatureEncoding, Signer, Verifier};
@@ -20,11 +19,10 @@ use crate::adapter::{
     RefundMode,
 };
 use crate::error::{ProviderError, ProviderResult};
-use crate::http::ReqwestHttpClient;
 use crate::money::minor_to_decimal_string;
 
 const ALIPAY_PROVIDER_CODE: &str = "alipay";
-const ALIPAY_GATEWAY_URL: &str = "https://openapi.alipay.com/gateway.do";
+const ALIPAY_GATEWAY_URL: &str = sdkwork_open_alipay::ALIPAY_GATEWAY;
 const ALIPAY_SANDBOX_GATEWAY_URL: &str = "https://openapi-sandbox.dl.alipaydev.com/gateway.do";
 /// `product_code` discriminator required by `alipay.trade.page.pay`.
 const ALIPAY_FAST_INSTANT_TRADE_PAY: &str = "FAST_INSTANT_TRADE_PAY";
@@ -93,6 +91,8 @@ pub fn parse_merchant_private_key(private_key_pem: &str) -> ProviderResult<RsaPr
 pub struct RsaAlipaySigner {
     signing_key: SigningKey<Sha256>,
     verifying_key: VerifyingKey<Sha256>,
+    private_key_pem: String,
+    alipay_public_key_pem: String,
 }
 
 impl RsaAlipaySigner {
@@ -114,14 +114,18 @@ impl RsaAlipaySigner {
         Ok(Self {
             signing_key: SigningKey::<Sha256>::new(private_key),
             verifying_key: VerifyingKey::<Sha256>::new(public_key),
+            private_key_pem: private_key_pem.to_owned(),
+            alipay_public_key_pem: alipay_public_key_pem.to_owned(),
         })
     }
 
+    #[allow(dead_code)]
     pub fn sign(&self, payload: &str) -> ProviderResult<String> {
         let signature: Signature = self.signing_key.sign(payload.as_bytes());
         Ok(BASE64.encode(signature.to_bytes()))
     }
 
+    #[allow(dead_code)]
     pub fn verify(&self, payload: &str, signature: &str) -> ProviderResult<bool> {
         let decoded = BASE64.decode(signature).map_err(|error| {
             ProviderError::invalid_request(
@@ -140,12 +144,13 @@ impl RsaAlipaySigner {
             .verify(payload.as_bytes(), &signature)
             .is_ok())
     }
+    fn private_key_pem(&self) -> &str { &self.private_key_pem }
+    fn alipay_public_key_pem(&self) -> &str { &self.alipay_public_key_pem }
 }
 
 pub struct AlipayOpenApiClient {
     app_id: String,
-    http: ReqwestHttpClient,
-    pub(crate) signer: Arc<RsaAlipaySigner>,
+    client: sdkwork_open_alipay::AlipayClient,
 }
 
 impl AlipayOpenApiClient {
@@ -159,40 +164,32 @@ impl AlipayOpenApiClient {
         } else {
             ALIPAY_GATEWAY_URL
         };
-        Ok(Self {
-            app_id: config.app_id.clone(),
-            http: ReqwestHttpClient::new(gateway_url)?,
-            signer,
-        })
+        let credentials = sdkwork_open_alipay::AlipayCredentials::new(
+            config.app_id.clone(),
+            signer.private_key_pem().to_string(),
+        )
+        .with_alipay_public_key(signer.alipay_public_key_pem().to_string())
+        .with_gateway(gateway_url);
+        let client = sdkwork_open_alipay::AlipayClient::with_reqwest(credentials)
+            .map_err(|error| ProviderError::transport(ALIPAY_PROVIDER_CODE, error.to_string()))?;
+        Ok(Self { app_id: config.app_id.clone(), client })
     }
 
     async fn execute(&self, method: &str, biz_content: Value) -> ProviderResult<Value> {
-        let mut params = vec![
-            ("app_id".to_owned(), self.app_id.clone()),
-            ("method".to_owned(), method.to_owned()),
-            ("format".to_owned(), "JSON".to_owned()),
-            ("charset".to_owned(), "utf-8".to_owned()),
-            ("sign_type".to_owned(), "RSA2".to_owned()),
-            ("timestamp".to_owned(), current_alipay_timestamp()),
-            ("version".to_owned(), "1.0".to_owned()),
-            (
-                "biz_content".to_owned(),
-                serde_json::to_string(&biz_content).map_err(|error| {
-                    ProviderError::invalid_request(
-                        PaymentAdapterOperation::CreatePaymentIntent,
-                        format!("Alipay biz_content could not be serialized: {error}"),
-                    )
-                })?,
-            ),
-        ];
-        let canonical = canonical_gateway_payload(&params);
-        let signature = self.signer.sign(&canonical)?;
-        params.push(("sign".to_owned(), signature));
         let response = self
-            .http
-            .post_form(ALIPAY_PROVIDER_CODE, "", params, None)
-            .await?;
+            .client
+            .execute(method, &biz_content)
+            .await
+            .map_err(|error| ProviderError::transport(ALIPAY_PROVIDER_CODE, error.to_string()))?;
         alipay_response_payload(method, response)
+    }
+
+    fn app_id(&self) -> &str { self.app_id.as_str() }
+
+    fn verify_notify(&self, params: &std::collections::BTreeMap<String, String>) -> ProviderResult<bool> {
+        self.client
+            .verify_notify(params)
+            .map_err(|error| ProviderError::transport(ALIPAY_PROVIDER_CODE, error.to_string()))
     }
 }
 
@@ -407,8 +404,7 @@ impl PaymentProviderAdapter for AlipayPaymentProviderAdapter {
         &'a self,
         request: PaymentVerifyWebhookRequest,
     ) -> PaymentAdapterFuture<'a, PaymentWebhookVerificationOutcome> {
-        let signer = self.client.signer.clone();
-        let expected_app_id = self.client.app_id.clone();
+        let expected_app_id = self.client.app_id().to_owned();
         Box::pin(async move {
             let fields = parse_form_body(&request.body, PaymentAdapterOperation::VerifyWebhook)?;
             // The Alipay platform public key is shared by every merchant app,
@@ -431,14 +427,15 @@ impl PaymentProviderAdapter for AlipayPaymentProviderAdapter {
                     });
                 }
             }
-            let signature = form_value(&fields, "sign").ok_or_else(|| {
-                ProviderError::invalid_request(
+            let mut params = std::collections::BTreeMap::new();
+            for (key, value) in &fields { params.insert(key.clone(), value.clone()); }
+            if !params.contains_key("sign") {
+                return Err(ProviderError::invalid_request(
                     PaymentAdapterOperation::VerifyWebhook,
                     "Alipay webhook sign is required",
-                )
-            })?;
-            let canonical = canonical_form_payload(&fields);
-            let verified = signer.verify(&canonical, &signature)?;
+                ));
+            }
+            let verified = self.client.verify_notify(&params)?;
             Ok(PaymentWebhookVerificationOutcome {
                 verified,
                 provider_event_id: if verified {
@@ -617,19 +614,6 @@ pub(crate) fn sign_alipay_canonical(
     Ok(BASE64.encode(signature.to_bytes()))
 }
 
-fn canonical_gateway_payload(params: &[(String, String)]) -> String {
-    let mut pairs = params
-        .iter()
-        .filter(|(key, value)| key != "sign" && !value.is_empty())
-        .map(|(key, value)| (key.as_str(), value.as_str()))
-        .collect::<Vec<_>>();
-    pairs.sort_unstable_by(|left, right| left.0.cmp(right.0));
-    pairs
-        .into_iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join("&")
-}
 
 fn form_fields_to_json(fields: &[(String, String)]) -> Value {
     let mut object = serde_json::Map::new();
@@ -660,9 +644,6 @@ fn validate_config_secret(field: &str, value: &str) -> ProviderResult<()> {
     Ok(())
 }
 
-fn current_alipay_timestamp() -> String {
-    Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
-}
 
 /// Builds `biz_content` for a given alipay method_key.
 ///

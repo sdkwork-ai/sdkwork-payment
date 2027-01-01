@@ -1,9 +1,7 @@
 use std::fmt;
 
-use hmac::{Hmac, Mac};
 use serde_json::Value;
-use sha2::Sha256;
-use std::time::{SystemTime, UNIX_EPOCH};
+use sdkwork_open_stripe::StripeClient;
 
 use crate::adapter::{
     metadata_string, normalized_optional, require_non_empty, require_positive_amount,
@@ -15,13 +13,9 @@ use crate::adapter::{
     RefundMode,
 };
 use crate::error::{ProviderError, ProviderResult};
-use crate::http::ReqwestHttpClient;
 use crate::money::ensure_currency_supported;
 
-type HmacSha256 = Hmac<Sha256>;
-
 pub const STRIPE_PROVIDER_CODE: &str = "stripe";
-const STRIPE_API_BASE_URL: &str = "https://api.stripe.com";
 
 pub(crate) fn stripe_capabilities() -> &'static PaymentProviderCapabilities {
     &STRIPE_CAPABILITIES
@@ -67,7 +61,7 @@ impl fmt::Debug for StripePaymentProviderConfig {
 
 pub struct StripePaymentProviderAdapter {
     config: StripePaymentProviderConfig,
-    http: ReqwestHttpClient,
+    client: StripeClient,
 }
 
 const STRIPE_WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS: i64 = 300;
@@ -83,9 +77,30 @@ impl StripePaymentProviderAdapter {
                 ));
             }
         }
-        let http = ReqwestHttpClient::new(STRIPE_API_BASE_URL)?
-            .with_bearer_auth(config.secret_key.clone());
-        Ok(Self { config, http })
+        let client = StripeClient::with_reqwest(config.secret_key.clone())
+            .map_err(|error| ProviderError::transport(STRIPE_PROVIDER_CODE, error.to_string()))?;
+        Ok(Self { config, client })
+    }
+}
+
+impl StripePaymentProviderAdapter {
+    async fn http_post_form(
+        &self,
+        path: &str,
+        form: Vec<(String, String)>,
+        idempotency_key: Option<&str>,
+    ) -> ProviderResult<Value> {
+        self.client
+            .post_form(path, form, idempotency_key)
+            .await
+            .map_err(|error| ProviderError::transport(STRIPE_PROVIDER_CODE, error.to_string()))
+    }
+
+    async fn http_get(&self, path: &str) -> ProviderResult<Value> {
+        self.client
+            .get(path)
+            .await
+            .map_err(|error| ProviderError::transport(STRIPE_PROVIDER_CODE, error.to_string()))
     }
 }
 
@@ -149,13 +164,7 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
             append_flat_metadata(&mut form, &request.metadata);
 
             let response = self
-                .http
-                .post_form(
-                    STRIPE_PROVIDER_CODE,
-                    "/v1/payment_intents",
-                    form,
-                    idempotency_key.as_deref(),
-                )
+                .http_post_form("/v1/payment_intents", form, idempotency_key.as_deref())
                 .await?;
             stripe_operation_outcome(PaymentAdapterOperation::CreatePaymentIntent, response)
         })
@@ -172,11 +181,7 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
                 "payment_intent_id",
             )?;
             let response = self
-                .http
-                .get(
-                    STRIPE_PROVIDER_CODE,
-                    &format!("/v1/payment_intents/{payment_intent_id}"),
-                )
+                .http_get(&format!("/v1/payment_intents/{payment_intent_id}"))
                 .await?;
             stripe_operation_outcome(PaymentAdapterOperation::QueryPaymentIntent, response)
         })
@@ -199,9 +204,7 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
                 form.push(("cancellation_reason".to_owned(), reason.to_owned()));
             }
             let response = self
-                .http
-                .post_form(
-                    STRIPE_PROVIDER_CODE,
+                .http_post_form(
                     &format!("/v1/payment_intents/{payment_intent_id}/cancel"),
                     form,
                     idempotency_key.as_deref(),
@@ -241,13 +244,7 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
             append_flat_metadata(&mut form, &request.metadata);
 
             let response = self
-                .http
-                .post_form(
-                    STRIPE_PROVIDER_CODE,
-                    "/v1/refunds",
-                    form,
-                    idempotency_key.as_deref(),
-                )
+                .http_post_form("/v1/refunds", form, idempotency_key.as_deref())
                 .await?;
             stripe_operation_outcome(PaymentAdapterOperation::CreateRefund, response)
         })
@@ -264,9 +261,7 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
                     PaymentAdapterOperation::QueryRefund,
                     "refund_id",
                 )?;
-                self.http
-                    .get(STRIPE_PROVIDER_CODE, &format!("/v1/refunds/{refund_id}"))
-                    .await?
+                self.http_get(&format!("/v1/refunds/{refund_id}")).await?
             } else {
                 let payment_intent_id = require_stripe_resource_id(
                     metadata_string(&request.metadata, "payment_intent_id"),
@@ -279,14 +274,10 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
                     "refund_no",
                 )?;
                 let response = self
-                    .http
-                    .get(
-                        STRIPE_PROVIDER_CODE,
-                        &format!(
-                            "/v1/refunds?payment_intent={}&limit=100",
-                            urlencoding::encode(&payment_intent_id)
-                        ),
-                    )
+                    .http_get(&format!(
+                        "/v1/refunds?payment_intent={}&limit=100",
+                        urlencoding::encode(&payment_intent_id)
+                    ))
                     .await?;
                 stripe_refund_by_merchant_no(response, &refund_no)?
             };
@@ -313,7 +304,12 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
             };
             let verified = verify_stripe_signature(webhook_secret, signature_header, &request.body);
             let provider_event_id = if verified {
-                parse_webhook_event_id(&request.body)?
+                self.client.webhook_event_id(&request.body).map_err(|error| {
+                    ProviderError::invalid_response(
+                        PaymentAdapterOperation::VerifyWebhook,
+                        error.to_string(),
+                    )
+                })?
             } else {
                 None
             };
@@ -515,13 +511,11 @@ pub(crate) fn verify_stripe_signature(
     signature_header: &str,
     body: &[u8],
 ) -> bool {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|duration| i64::try_from(duration.as_secs()).ok());
-    let Some(now) = now else {
-        return false;
-    };
+    let Some(now) = now else { return false; };
     verify_stripe_signature_at(
         webhook_secret,
         signature_header,
@@ -538,87 +532,18 @@ fn verify_stripe_signature_at(
     now: i64,
     tolerance_seconds: i64,
 ) -> bool {
-    let Some(timestamp) = stripe_signature_value(signature_header, "t") else {
-        return false;
-    };
-    let Ok(timestamp) = timestamp.parse::<i64>() else {
-        return false;
-    };
-    if tolerance_seconds < 0 || now.abs_diff(timestamp) > tolerance_seconds as u64 {
-        return false;
-    }
-    let signatures = stripe_signature_values(signature_header, "v1");
-    if signatures.is_empty() {
-        return false;
-    }
-    let signed_payload = format!("{timestamp}.");
-    let Ok(mut mac) = HmacSha256::new_from_slice(webhook_secret.as_bytes()) else {
-        return false;
-    };
-    mac.update(signed_payload.as_bytes());
-    mac.update(body);
-    let expected = hex_encode(mac.finalize().into_bytes());
-    signatures
-        .iter()
-        .any(|signature| constant_time_eq(expected.as_bytes(), signature.as_bytes()))
+    sdkwork_open_stripe::verify_webhook_signature_at(
+        webhook_secret,
+        signature_header,
+        body,
+        now,
+        tolerance_seconds,
+    )
 }
 
 /// Builds the `stripe-signature` header a merchant webhook secret produces.
-///
-/// The merchant side of [`verify_stripe_signature`]: both sides call the same
-/// HMAC over `<t>.<body>`, so the payment centre can prove that its stored
-/// webhook secret verifies by handing the delivery to the real verifier.
 pub(crate) fn sign_stripe_webhook(webhook_secret: &str, body: &str, timestamp: i64) -> String {
-    let mut mac = match HmacSha256::new_from_slice(webhook_secret.as_bytes()) {
-        Ok(mac) => mac,
-        // An empty or over-long key cannot produce a valid header; the caller
-        // verifies by running the delivery through the verifier, which rejects
-        // the empty signature.
-        Err(_) => return format!("t={timestamp},v1="),
-    };
-    mac.update(format!("{timestamp}.").as_bytes());
-    mac.update(body.as_bytes());
-    let signature = hex_encode(mac.finalize().into_bytes());
-    format!("t={timestamp},v1={signature}")
-}
-
-fn stripe_signature_value<'a>(signature_header: &'a str, key: &str) -> Option<&'a str> {    stripe_signature_values(signature_header, key)
-        .into_iter()
-        .next()
-}
-
-fn stripe_signature_values<'a>(signature_header: &'a str, key: &str) -> Vec<&'a str> {
-    signature_header
-        .split(',')
-        .filter_map(|part| {
-            let (name, value) = part.trim().split_once('=')?;
-            if name == key && !value.is_empty() {
-                Some(value)
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right.iter())
-        .fold(0_u8, |acc, (left, right)| acc | (left ^ right))
-        == 0
-}
-
-fn parse_webhook_event_id(body: &[u8]) -> ProviderResult<Option<String>> {
-    let payload = serde_json::from_slice::<Value>(body).map_err(|error| {
-        ProviderError::invalid_response(
-            PaymentAdapterOperation::VerifyWebhook,
-            format!("Stripe webhook JSON is invalid: {error}"),
-        )
-    })?;
-    Ok(payload.get("id").and_then(Value::as_str).map(str::to_owned))
+    sdkwork_open_stripe::sign_webhook(webhook_secret, body, timestamp)
 }
 
 fn validate_secret_key(secret_key: &str) -> ProviderResult<()> {
@@ -656,14 +581,6 @@ fn stripe_payment_method_types_for_key(method_key: &str) -> Option<&'static [&'s
         "stripe_wechat_pay" => Some(&["wechat_pay"]),
         _ => None,
     }
-}
-
-fn hex_encode(bytes: impl AsRef<[u8]>) -> String {
-    bytes
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 #[cfg(test)]
@@ -976,13 +893,7 @@ mod tests {
     }
 
     fn stripe_test_signature(secret: &str, timestamp: i64, body: &[u8]) -> String {
-        let signed_payload = format!("{timestamp}.");
-        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-        mac.update(signed_payload.as_bytes());
-        mac.update(body);
-        format!(
-            "t={timestamp},v1={}",
-            hex_encode(mac.finalize().into_bytes())
-        )
+        let body = String::from_utf8_lossy(body);
+        sign_stripe_webhook(secret, &body, timestamp)
     }
 }

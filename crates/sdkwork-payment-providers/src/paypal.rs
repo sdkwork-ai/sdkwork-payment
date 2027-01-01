@@ -1,9 +1,7 @@
 use std::fmt;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
+use sdkwork_open_paypal::PayPalClient;
 
 use crate::adapter::{
     metadata_string, require_non_empty, require_positive_amount, PaymentAdapterFuture,
@@ -17,16 +15,9 @@ use crate::adapter::{
     RefundMode,
 };
 use crate::error::{ProviderError, ProviderResult};
-use crate::http::ReqwestHttpClient;
 use crate::money::{currency_exponent, minor_to_decimal_string_for};
 
 pub const PAYPAL_PROVIDER_CODE: &str = "paypal";
-const PAYPAL_LIVE_API_BASE_URL: &str = "https://api-m.paypal.com";
-const PAYPAL_SANDBOX_API_BASE_URL: &str = "https://api-m.sandbox.paypal.com";
-const PAYPAL_TOKEN_PATH: &str = "/v1/oauth2/token";
-/// OAuth tokens are cached until shortly before their real expiry so a call
-/// landing exactly at the boundary never sends a just-expired bearer token.
-const TOKEN_REFRESH_SKEW_SECONDS: u64 = 60;
 
 pub(crate) fn paypal_capabilities() -> &'static PaymentProviderCapabilities {
     &PAYPAL_CAPABILITIES
@@ -74,21 +65,9 @@ impl fmt::Debug for PayPalPaymentProviderConfig {
     }
 }
 
-#[derive(Default)]
-struct TokenCache {
-    inner: Mutex<Option<CachedToken>>,
-}
-
-struct CachedToken {
-    access_token: String,
-    expires_at: Instant,
-}
-
 pub struct PayPalPaymentProviderAdapter {
     config: PayPalPaymentProviderConfig,
-    api: ReqwestHttpClient,
-    token_base: ReqwestHttpClient,
-    tokens: TokenCache,
+    client: PayPalClient,
 }
 
 impl PayPalPaymentProviderAdapter {
@@ -113,88 +92,10 @@ impl PayPalPaymentProviderAdapter {
                 ));
             }
         }
-        let base = if config.sandbox {
-            PAYPAL_SANDBOX_API_BASE_URL
-        } else {
-            PAYPAL_LIVE_API_BASE_URL
-        };
-        Ok(Self {
-            api: ReqwestHttpClient::new(base)?,
-            token_base: ReqwestHttpClient::new(base)?,
-            config,
-            tokens: TokenCache::default(),
-        })
-    }
-
-    /// Client-credentials access token with in-process caching. The cache
-    /// lock is never held across the token fetch: a stale/expired token
-    /// drops the guard first and refreshes outside it.
-    async fn access_token(&self) -> ProviderResult<String> {
-        if let Some(token) = self.cached_token() {
-            return Ok(token);
-        }
-        let basic = format!("{}:{}", self.config.client_id, self.config.client_secret);
-        let headers = vec![
-            (
-                "Authorization".to_owned(),
-                format!("Basic {}", BASE64.encode(basic.as_bytes())),
-            ),
-            ("Content-Type".to_owned(), "application/x-www-form-urlencoded".to_owned()),
-        ];
-        let url = PAYPAL_TOKEN_PATH.to_owned();
-        let response = self
-            .token_base
-            .request_with_headers_detailed(
-                PAYPAL_PROVIDER_CODE,
-                "POST",
-                &url,
-                b"grant_type=client_credentials".to_vec(),
-                headers,
-            )
-            .await?;
-        let access_token = response
-            .body
-            .get("access_token")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                ProviderError::invalid_response(
-                    PaymentAdapterOperation::CreatePaymentIntent,
-                    "PayPal OAuth token response is missing access_token",
-                )
-            })?;
-        let expires_in = response
-            .body
-            .get("expires_in")
-            .and_then(Value::as_i64)
-            .unwrap_or((TOKEN_REFRESH_SKEW_SECONDS * 2) as i64);
-        let ttl = Duration::from_secs(
-            expires_in
-                .clamp((TOKEN_REFRESH_SKEW_SECONDS * 2) as i64, 3600)
-                as u64,
-        )
-        .saturating_sub(Duration::from_secs(TOKEN_REFRESH_SKEW_SECONDS));
-        self.store_token(CachedToken {
-            access_token: access_token.clone(),
-            expires_at: Instant::now() + ttl,
-        });
-        Ok(access_token)
-    }
-
-    fn cached_token(&self) -> Option<String> {
-        let guard = self.tokens.inner.lock().ok()?;
-        let cached = guard.as_ref()?;
-        if cached.expires_at > Instant::now() {
-            Some(cached.access_token.clone())
-        } else {
-            None
-        }
-    }
-
-    fn store_token(&self, token: CachedToken) {
-        if let Ok(mut guard) = self.tokens.inner.lock() {
-            *guard = Some(token);
-        }
+        let mut client = PayPalClient::with_reqwest(config.client_id.clone(), config.client_secret.clone())
+            .map_err(|error| ProviderError::transport(PAYPAL_PROVIDER_CODE, error.to_string()))?;
+        if config.sandbox { client = client.sandbox(); }
+        Ok(Self { config, client })
     }
 
     async fn send_json(
@@ -204,43 +105,10 @@ impl PayPalPaymentProviderAdapter {
         payload: Option<Value>,
         request_id: Option<&str>,
     ) -> ProviderResult<Value> {
-        let token = self.access_token().await?;
-        let body = match payload {
-            Some(payload) => serde_json::to_vec(&payload).map_err(|error| {
-                ProviderError::invalid_request(
-                    PaymentAdapterOperation::CreatePaymentIntent,
-                    format!("PayPal request payload could not be serialized: {error}"),
-                )
-            })?,
-            None => Vec::new(),
-        };
-        let mut headers = vec![
-            ("Authorization".to_owned(), format!("Bearer {token}")),
-            ("Accept".to_owned(), "application/json".to_owned()),
-        ];
-        if !body.is_empty() {
-            headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
-        }
-        // PayPal-Request-Id is PayPal's idempotency key: retries with the
-        // same value return the original result instead of creating a
-        // duplicate order/refund.
-        if let Some(request_id) = request_id {
-            headers.push(("PayPal-Request-Id".to_owned(), request_id.to_owned()));
-        }
-        let url = format!("{}{path}", self.base_url());
-        let response = self
-            .api
-            .request_with_headers_detailed(PAYPAL_PROVIDER_CODE, method, &url, body, headers)
-            .await?;
-        Ok(response.body)
-    }
-
-    fn base_url(&self) -> &'static str {
-        if self.config.sandbox {
-            PAYPAL_SANDBOX_API_BASE_URL
-        } else {
-            PAYPAL_LIVE_API_BASE_URL
-        }
+        self.client
+            .send_json(method, path, payload, request_id)
+            .await
+            .map_err(|error| ProviderError::transport(PAYPAL_PROVIDER_CODE, error.to_string()))
     }
 }
 
@@ -509,49 +377,19 @@ impl PaymentProviderAdapter for PayPalPaymentProviderAdapter {
                     "PayPal webhook_id is required to verify webhook deliveries",
                 ));
             };
-            let event = serde_json::from_slice::<Value>(&request.body).map_err(|error| {
-                ProviderError::invalid_response(
-                    PaymentAdapterOperation::VerifyWebhook,
-                    format!("PayPal webhook JSON is invalid: {error}"),
-                )
-            })?;
-            let transmission = |name: &str| find_header(&request.headers, name);
-            let Some(auth_algo) = transmission("paypal-auth-algo") else {
-                return Ok(unverified());
-            };
-            let Some(cert_url) = transmission("paypal-cert-url") else {
-                return Ok(unverified());
-            };
-            let Some(transmission_id) = transmission("paypal-transmission-id") else {
-                return Ok(unverified());
-            };
-            let Some(transmission_sig) = transmission("paypal-transmission-sig") else {
-                return Ok(unverified());
-            };
-            let Some(transmission_time) = transmission("paypal-transmission-time") else {
-                return Ok(unverified());
-            };
-            let body = json!({
-                "auth_algo": auth_algo,
-                "cert_url": cert_url,
-                "transmission_id": transmission_id,
-                "transmission_sig": transmission_sig,
-                "transmission_time": transmission_time,
-                "webhook_id": webhook_id,
-                "webhook_event": event,
-            });
-            let response = self
-                .send_json("POST", "/v1/notifications/verify-webhook-signature", Some(body), None)
-                .await?;
-            let verified = response.get("verification_status").and_then(Value::as_str)
-                == Some("SUCCESS");
+            let (verified, provider_event_id) = self
+                .client
+                .verify_webhook_signature(webhook_id, &request.headers, &request.body)
+                .await
+                .map_err(|error| {
+                    ProviderError::invalid_response(
+                        PaymentAdapterOperation::VerifyWebhook,
+                        error.to_string(),
+                    )
+                })?;
             Ok(PaymentWebhookVerificationOutcome {
                 verified,
-                provider_event_id: if verified {
-                    event.get("id").and_then(Value::as_str).map(str::to_owned)
-                } else {
-                    None
-                },
+                provider_event_id,
             })
         })
     }
@@ -598,13 +436,6 @@ impl PaymentProviderAdapter for PayPalPaymentProviderAdapter {
                 payload,
             })
         })
-    }
-}
-
-fn unverified() -> PaymentWebhookVerificationOutcome {
-    PaymentWebhookVerificationOutcome {
-        verified: false,
-        provider_event_id: None,
     }
 }
 
@@ -761,13 +592,6 @@ fn require_paypal_resource_id(
         ));
     }
     Ok(value)
-}
-
-fn find_header<'a>(headers: &'a [(String, String)], header_name: &str) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(header_name))
-        .map(|(_, value)| value.as_str())
 }
 
 #[cfg(test)]
