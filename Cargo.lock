@@ -3128,6 +3128,7 @@ dependencies = [
  "sdkwork-open-stripe",
  "sdkwork-payment-service",
  "sdkwork-utils-rust",
+ "sdkwork-wechat-payment",
  "sdkwork-wechat-protocol",
  "serde",
  "serde_json",
@@ -3418,6 +3419,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror",
  "url",
+ "x509-parser",
 ]
 
 [[package]]

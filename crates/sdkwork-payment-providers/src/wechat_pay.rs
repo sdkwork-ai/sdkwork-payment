@@ -2,17 +2,14 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce as AesNonce};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use rsa::pkcs1v15::{Signature, SigningKey, VerifyingKey};
-use rsa::pkcs8::DecodePublicKey;
-use rsa::signature::{SignatureEncoding, Signer, Verifier};
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::pkcs1v15::{Signature, SigningKey};
+use rsa::signature::{SignatureEncoding, Signer};
+use rsa::RsaPrivateKey;
 use serde_json::{json, Value};
+use sdkwork_wechat_payment::{decrypt_notification_bytes, MerchantSigner, PlatformVerifier};
 use sdkwork_wechat_protocol::config::DEFAULT_PAYMENT_BASE_URL;
 use sha2::Sha256;
-use x509_parser::parse_x509_certificate;
 
 use crate::adapter::{
     metadata_string, normalized_optional, require_non_empty, require_positive_amount,
@@ -119,55 +116,62 @@ impl fmt::Debug for WeChatPayProviderConfig {
 }
 
 pub struct WeChatPayRsaCrypto {
-    signing_key: SigningKey<Sha256>,
-    api_v3_key: Vec<u8>,
+    signer: MerchantSigner,
+    api_v3_key: String,
 }
 
 impl WeChatPayRsaCrypto {
     pub fn new(merchant_private_key_pem: &str, api_v3_key: &str) -> ProviderResult<Self> {
-        let private_key =
-            crate::rsa_pem::parse_rsa_private_key_pem("WeChat Pay", merchant_private_key_pem)?;
         if api_v3_key.len() != 32 {
             return Err(ProviderError::invalid_request(
                 PaymentAdapterOperation::VerifyWebhook,
                 "WeChat Pay api_v3_key must be 32 bytes",
             ));
         }
+        let signer = MerchantSigner::new("", "", merchant_private_key_pem).map_err(|error| {
+            ProviderError::invalid_request(
+                PaymentAdapterOperation::CreatePaymentIntent,
+                format!("invalid WeChat Pay merchant private key: {error}"),
+            )
+        })?;
         Ok(Self {
-            signing_key: SigningKey::<Sha256>::new(private_key),
-            api_v3_key: api_v3_key.as_bytes().to_vec(),
+            signer,
+            api_v3_key: api_v3_key.to_string(),
         })
     }
 
     pub fn sign(&self, payload: &str) -> ProviderResult<String> {
-        let signature: Signature = self.signing_key.sign(payload.as_bytes());
-        Ok(BASE64.encode(signature.to_bytes()))
+        self.signer.sign_message(payload).map_err(|error| {
+            ProviderError::invalid_request(
+                PaymentAdapterOperation::CreatePaymentIntent,
+                format!("failed to sign WeChat Pay message: {error}"),
+            )
+        })
     }
 
-    /// 按验签模式解析验签密钥（SPKI 公钥 PEM 或 X.509 平台证书 PEM）并做
-    /// SHA256withRSA 验签。与官方"证书密钥概览"对齐：微信支付公钥模式直接用
-    /// 公钥，平台证书模式从证书提取 RSA 公钥。
+    /// 按验签模式构造 open-libs 验签器：微信支付公钥模式解析 SPKI 公钥 PEM；
+    /// 平台证书模式解析 X.509 证书 PEM、校验有效期并提取 RSA 公钥。
     pub fn verify_with_verification_key(
         mode: WeChatPaySignVerifyMode,
         verification_key_pem: &str,
         payload: &str,
         signature: &str,
     ) -> ProviderResult<bool> {
-        let public_key = parse_verification_key(mode, verification_key_pem)?;
-        let decoded = BASE64.decode(signature).map_err(|error| {
+        let verifier = match mode {
+            WeChatPaySignVerifyMode::WeChatPayPublicKey => {
+                PlatformVerifier::new(verification_key_pem)
+            }
+            WeChatPaySignVerifyMode::PlatformCertificate => {
+                PlatformVerifier::from_certificate_pem(verification_key_pem)
+            }
+        }
+        .map_err(|error| {
             ProviderError::invalid_request(
                 PaymentAdapterOperation::VerifyWebhook,
-                format!("invalid WeChat Pay signature encoding: {error}"),
+                format!("invalid WeChat Pay verification key: {error}"),
             )
         })?;
-        let signature = Signature::try_from(decoded.as_slice()).map_err(|error| {
-            ProviderError::invalid_request(
-                PaymentAdapterOperation::VerifyWebhook,
-                format!("invalid WeChat Pay signature: {error}"),
-            )
-        })?;
-        let verifying_key = VerifyingKey::<Sha256>::new(public_key);
-        Ok(verifying_key.verify(payload.as_bytes(), &signature).is_ok())
+        Ok(verifier.verify(payload, signature).is_ok())
     }
 
     pub fn decrypt_resource(
@@ -176,44 +180,18 @@ impl WeChatPayRsaCrypto {
         nonce: &str,
         ciphertext: &str,
     ) -> ProviderResult<Vec<u8>> {
-        let cipher = Aes256Gcm::new_from_slice(&self.api_v3_key).map_err(|error| {
-            ProviderError::invalid_request(
-                PaymentAdapterOperation::NormalizeWebhook,
-                format!("invalid WeChat Pay api_v3_key: {error}"),
-            )
-        })?;
-        let nonce_bytes = nonce.as_bytes();
-        if nonce_bytes.len() != 12 {
-            return Err(ProviderError::invalid_response(
-                PaymentAdapterOperation::NormalizeWebhook,
-                "WeChat Pay resource nonce must be 12 bytes",
-            ));
-        }
-        let ciphertext = BASE64.decode(ciphertext).map_err(|error| {
+        decrypt_notification_bytes(
+            &self.api_v3_key,
+            Some(associated_data),
+            nonce,
+            ciphertext,
+        )
+        .map_err(|error| {
             ProviderError::invalid_response(
                 PaymentAdapterOperation::NormalizeWebhook,
-                format!("invalid WeChat Pay ciphertext: {error}"),
+                format!("WeChat Pay resource decrypt failed: {error}"),
             )
-        })?;
-        let plaintext = cipher
-            .decrypt(
-                // from_slice is the documented hot path for a stack slice of
-                // known length (12-byte nonce built two lines above); the
-                // TryFrom alternative adds no safety for a fixed-size input.
-                #[allow(deprecated)]
-                AesNonce::from_slice(nonce_bytes),
-                aes_gcm::aead::Payload {
-                    msg: &ciphertext,
-                    aad: associated_data.as_bytes(),
-                },
-            )
-            .map_err(|error| {
-                ProviderError::invalid_response(
-                    PaymentAdapterOperation::NormalizeWebhook,
-                    format!("WeChat Pay resource decrypt failed: {error}"),
-                )
-            })?;
-        Ok(plaintext)
+        })
     }
 }
 
@@ -906,70 +884,6 @@ fn optional_header(headers: &[(String, String)], name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// 按验签模式解析验签密钥：微信支付公钥模式解析 SPKI 公钥 PEM；
-/// 平台证书模式解析 X.509 证书 PEM 并提取 RSA 公钥。
-fn parse_verification_key(
-    mode: WeChatPaySignVerifyMode,
-    verification_key_pem: &str,
-) -> ProviderResult<RsaPublicKey> {
-    match mode {
-        WeChatPaySignVerifyMode::WeChatPayPublicKey => {
-            RsaPublicKey::from_public_key_pem(verification_key_pem).map_err(|error| {
-                ProviderError::invalid_request(
-                    PaymentAdapterOperation::VerifyWebhook,
-                    format!("invalid WeChat Pay public key: {error}"),
-                )
-            })
-        }
-        WeChatPaySignVerifyMode::PlatformCertificate => {
-            let (_, pem) = x509_parser::pem::parse_x509_pem(verification_key_pem.as_bytes())
-                .map_err(|error| {
-                    ProviderError::invalid_request(
-                        PaymentAdapterOperation::VerifyWebhook,
-                        format!("invalid WeChat Pay platform certificate PEM: {error}"),
-                    )
-                })?;
-            let (_, certificate) = parse_x509_certificate(&pem.contents).map_err(|error| {
-                ProviderError::invalid_request(
-                    PaymentAdapterOperation::VerifyWebhook,
-                    format!("invalid WeChat Pay platform certificate: {error}"),
-                )
-            })?;
-            // Fail closed on an expired / not-yet-valid platform certificate:
-            // signatures verified with an out-of-validity key are not evidence
-            // of authenticity (WeChat rotates platform certs; an expired one
-            // must force operator rotation instead of silently passing).
-            let now = time::OffsetDateTime::now_utc();
-            let not_before = certificate.validity.not_before.to_datetime();
-            let not_after = certificate.validity.not_after.to_datetime();
-            if now < not_before {
-                return Err(ProviderError::invalid_request(
-                    PaymentAdapterOperation::VerifyWebhook,
-                    format!(
-                        "WeChat Pay platform certificate is not yet valid (notBefore {not_before})"
-                    ),
-                ));
-            }
-            if now > not_after {
-                return Err(ProviderError::invalid_request(
-                    PaymentAdapterOperation::VerifyWebhook,
-                    format!(
-                        "WeChat Pay platform certificate expired at {not_after}; rotate the platform certificate on the provider account"
-                    ),
-                ));
-            }
-            RsaPublicKey::from_public_key_der(certificate.tbs_certificate.subject_pki.raw).map_err(
-                |error| {
-                    ProviderError::invalid_request(
-                        PaymentAdapterOperation::VerifyWebhook,
-                        format!("invalid WeChat Pay platform certificate public key: {error}"),
-                    )
-                },
-            )
-        }
-    }
-}
-
 /// 官方应答签名验证：验签串 `{Wechatpay-Timestamp}\n{Wechatpay-Nonce}\n{body}\n`，
 /// 用 `Wechatpay-Serial`（公钥 ID 或平台证书序列号）标识的验签密钥 SHA256withRSA
 /// 验证 `Wechatpay-Signature`。
@@ -1138,9 +1052,14 @@ pub(crate) fn sign_wechat_pay_message(
             format!("WeChat Pay signed message must be UTF-8: {error}"),
         )
     })?;
-    let private_key =
-        crate::rsa_pem::parse_rsa_private_key_pem("WeChat Pay", merchant_private_key_pem)?;
-    Ok(sign_rsa_sha256(&private_key, payload))
+    MerchantSigner::new("", "", merchant_private_key_pem)
+        .and_then(|signer| signer.sign_message(payload))
+        .map_err(|error| {
+            ProviderError::invalid_request(
+                PaymentAdapterOperation::VerifyWebhook,
+                format!("invalid WeChat Pay merchant private key: {error}"),
+            )
+        })
 }
 
 fn sign_rsa_sha256(private_key: &RsaPrivateKey, payload: &str) -> String {
