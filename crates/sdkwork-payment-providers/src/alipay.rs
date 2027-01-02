@@ -496,22 +496,8 @@ fn parse_form_body(
     body: &[u8],
     operation: PaymentAdapterOperation,
 ) -> ProviderResult<Vec<(String, String)>> {
-    let body = std::str::from_utf8(body).map_err(|error| {
-        ProviderError::invalid_response(
-            operation,
-            format!("Alipay form body must be UTF-8: {error}"),
-        )
-    })?;
-    body.split('&')
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let (key, value) = part.split_once('=').unwrap_or((part, ""));
-            Ok((
-                percent_decode(key, operation)?,
-                percent_decode(value, operation)?,
-            ))
-        })
-        .collect()
+    sdkwork_open_alipay::parse_form_fields(body)
+        .map_err(|message| ProviderError::invalid_response(operation, message))
 }
 
 fn form_value(fields: &[(String, String)], key: &str) -> Option<String> {
@@ -693,15 +679,10 @@ fn alipay_method_for_key(method_key: &str) -> (&'static str, Option<&'static str
     sdkwork_open_alipay::method_for_key(method_key)
 }
 
+#[cfg(test)]
 fn percent_decode(value: &str, operation: PaymentAdapterOperation) -> ProviderResult<String> {
-    urlencoding::decode(value.replace('+', " ").as_str())
-        .map(|decoded| decoded.into_owned())
-        .map_err(|error| {
-            ProviderError::invalid_response(
-                operation,
-                format!("Alipay percent escape is invalid: {error}"),
-            )
-        })
+    sdkwork_open_alipay::percent_decode_component(value)
+        .map_err(|message| ProviderError::invalid_response(operation, message))
 }
 
 #[cfg(test)]
