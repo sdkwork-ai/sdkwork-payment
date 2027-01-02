@@ -20,6 +20,7 @@ name = "sdkwork_payment_providers"
 sdkwork-open-alipay = { path = "../../../sdkwork-open-libs/crates/sdkwork-open-alipay" }
 sdkwork-open-paypal = { path = "../../../sdkwork-open-libs/crates/sdkwork-open-paypal" }
 sdkwork-open-stripe = { path = "../../../sdkwork-open-libs/crates/sdkwork-open-stripe" }
+sdkwork-wechat-protocol = { path = "../../../sdkwork-open-libs/crates/sdkwork-wechat-protocol" }
 aes-gcm.workspace = true
 base64.workspace = true
 chrono.workspace = true

@@ -10,6 +10,7 @@ use rsa::pkcs8::DecodePublicKey;
 use rsa::signature::{SignatureEncoding, Signer, Verifier};
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde_json::{json, Value};
+use sdkwork_wechat_protocol::config::DEFAULT_PAYMENT_BASE_URL;
 use sha2::Sha256;
 use x509_parser::parse_x509_certificate;
 
@@ -27,7 +28,7 @@ use crate::error::{ProviderError, ProviderResult};
 use crate::http::ReqwestHttpClient;
 
 const WECHAT_PAY_PROVIDER_CODE: &str = "wechat_pay";
-const WECHAT_PAY_API_BASE_URL: &str = "https://api.mch.weixin.qq.com";
+const WECHAT_PAY_API_BASE_URL: &str = DEFAULT_PAYMENT_BASE_URL;
 const WECHAT_PAY_WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS: u64 = 300;
 
 pub(crate) fn wechat_pay_capabilities() -> &'static PaymentProviderCapabilities {
