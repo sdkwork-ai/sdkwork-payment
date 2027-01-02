@@ -12,8 +12,6 @@
 //! notification travels exactly the path a PSP callback travels.
 use std::collections::BTreeMap;
 
-use serde_json::Value;
-
 use crate::error::{ProviderError, ProviderResult};
 
 /// A notification this deployment signed, ready to hand to the webhook pipeline.
@@ -131,22 +129,23 @@ pub fn sign_provider_notification(
         NotificationSignScheme::WechatPayRsa => {
             let private_key = required(inputs.private_key_pem.as_deref(), "merchant private key")?;
             let timestamp = timestamp.to_string();
-            let message = format!("{timestamp}\n{nonce}\n{body}\n");
+            let message =
+                sdkwork_wechat_payment::notification_sign_payload(&timestamp, nonce, body);
             let signature =
                 crate::wechat_pay::sign_wechat_pay_message(private_key, message.as_bytes())?;
-            let mut headers = vec![
-                ("wechatpay-timestamp".to_owned(), timestamp),
-                ("wechatpay-nonce".to_owned(), nonce.to_owned()),
-                ("wechatpay-signature".to_owned(), signature),
-            ];
-            if let Some(serial) = inputs
+            let serial = inputs
                 .serial_no
                 .as_deref()
                 .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                headers.push(("wechatpay-serial".to_owned(), serial.to_owned()));
+                .unwrap_or_default()
+                .to_owned();
+            let headers = sdkwork_wechat_payment::NotificationHeaders {
+                timestamp,
+                nonce: nonce.to_owned(),
+                signature,
+                serial,
             }
+            .to_pairs();
             Ok(SignedProviderNotification {
                 provider_code,
                 content_type: "application/json",
@@ -157,16 +156,13 @@ pub fn sign_provider_notification(
         }
         NotificationSignScheme::AlipayRsa => {
             let private_key = required(inputs.private_key_pem.as_deref(), "merchant private key")?;
-            let mut fields = alipay_notify_fields(body, inputs.merchant_id.as_deref(), timestamp)?;
+            let fields = alipay_notify_fields(body, inputs.merchant_id.as_deref(), timestamp)?;
             let canonical = crate::alipay::canonical_alipay_form(&fields)?;
             let signature = crate::alipay::sign_alipay_canonical(private_key, &canonical)?;
             let mut form = canonical;
             form.push_str("&sign=");
             form.push_str(&signature);
-            // The signature header is unused by Alipay (the `sign` field is part
-            // of the form), but the signed account is still reported so a test
-            // can assert which credential signed.
-            fields.clear();
+
             Ok(SignedProviderNotification {
                 provider_code,
                 content_type: "application/x-www-form-urlencoded",
@@ -180,85 +176,20 @@ pub fn sign_provider_notification(
 
 /// Normalizes a notification payload into the Alipay signed form.
 ///
-/// A JSON body is flattened into `key=value` pairs plus the mandatory
-/// `app_id`/`sign_type`, because Alipay's notify is a form POST. A body that is
-/// already a form is used as-is (minus any `sign`), so a copied PSP notify can
-/// be re-signed verbatim.
+/// The JSON flattening and default `app_id`/`sign_type`/`notify_id` fields are protocol
+/// rules owned by `sdkwork-open-alipay::notify_sign_fields`.
 fn alipay_notify_fields(
     body: &str,
     app_id: Option<&str>,
     timestamp: i64,
 ) -> ProviderResult<BTreeMap<String, String>> {
-    let trimmed = body.trim();
-    let mut fields = BTreeMap::new();
-    if trimmed.starts_with('{') {
-        let payload: Value = serde_json::from_str(trimmed).map_err(|error| {
-            ProviderError::invalid_request(
-                crate::adapter::PaymentAdapterOperation::VerifyWebhook,
-                format!("notification payload is not valid JSON: {error}"),
-            )
-        })?;
-        let Some(object) = payload.as_object() else {
-            return Err(ProviderError::invalid_request(
-                crate::adapter::PaymentAdapterOperation::VerifyWebhook,
-                "notification payload must be a JSON object",
-            ));
-        };
-        flatten_json_fields("", &Value::Object(object.clone()), &mut fields);
-    } else {
-        for pair in trimmed.split('&').filter(|pair| !pair.is_empty()) {
-            let Some((key, value)) = pair.split_once('=') else {
-                return Err(ProviderError::invalid_request(
-                    crate::adapter::PaymentAdapterOperation::VerifyWebhook,
-                    "notification form payload contains a malformed field",
-                ));
-            };
-            if key == "sign" {
-                continue;
-            }
-            fields.insert(key.to_owned(), value.to_owned());
-        }
-    }
-    if !fields.contains_key("sign_type") {
-        fields.insert("sign_type".to_owned(), "RSA2".to_owned());
-    }
-    if let Some(app_id) = app_id.map(str::trim).filter(|value| !value.is_empty()) {
-        fields.entry("app_id".to_owned()).or_insert(app_id.to_owned());
-    }
-    // `notify_id` is required for a real Alipay async notify; a synthesized
-    // value keeps the payload a valid notify while staying traceable.
-    fields
-        .entry("notify_id".to_owned())
-        .or_insert_with(|| format!("sdkwork-notify-{timestamp}"));
-    Ok(fields)
+    sdkwork_open_alipay::notify_sign_fields(body, app_id, timestamp).map_err(|message| {
+        ProviderError::invalid_request(
+            crate::adapter::PaymentAdapterOperation::VerifyWebhook,
+            message,
+        )
+    })
 }
-
-fn flatten_json_fields(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
-    match value {
-        Value::Object(object) => {
-            for (key, value) in object {
-                let next = if prefix.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{prefix}.{key}")
-                };
-                flatten_json_fields(&next, value, out);
-            }
-        }
-        Value::Null => {}
-        Value::String(text) => {
-            out.insert(prefix.to_owned(), text.clone());
-        }
-        Value::Bool(boolean) => {
-            out.insert(prefix.to_owned(), boolean.to_string());
-        }
-        Value::Number(number) => {
-            out.insert(prefix.to_owned(), number.to_string());
-        }
-        Value::Array(_) => {}
-    }
-}
-
 fn required<'a>(value: Option<&'a str>, field: &str) -> ProviderResult<&'a str> {
     value
         .map(str::trim)
@@ -281,7 +212,12 @@ pub fn private_key_signs(pem: &str) -> ProviderResult<()> {
 /// verifier will reconstruct.
 #[cfg(test)]
 #[must_use]
-pub fn signed_message_for(scheme: NotificationSignScheme, body: &str, timestamp: i64, nonce: &str) -> String {
+pub fn signed_message_for(
+    scheme: NotificationSignScheme,
+    body: &str,
+    timestamp: i64,
+    nonce: &str,
+) -> String {
     match scheme {
         NotificationSignScheme::HmacSha256 => format!("{timestamp}.{body}"),
         NotificationSignScheme::WechatPayRsa => format!("{timestamp}\n{nonce}\n{body}\n"),
@@ -311,12 +247,18 @@ mod tests {
             assert_eq!(NotificationSignScheme::parse(scheme.as_str()), Some(scheme));
         }
         assert_eq!(NotificationSignScheme::parse(" RANSOM "), None);
-        assert_eq!(default_sign_scheme("stripe"), Some(NotificationSignScheme::HmacSha256));
+        assert_eq!(
+            default_sign_scheme("stripe"),
+            Some(NotificationSignScheme::HmacSha256)
+        );
         assert_eq!(
             default_sign_scheme("wechat_pay"),
             Some(NotificationSignScheme::WechatPayRsa)
         );
-        assert_eq!(default_sign_scheme("alipay"), Some(NotificationSignScheme::AlipayRsa));
+        assert_eq!(
+            default_sign_scheme("alipay"),
+            Some(NotificationSignScheme::AlipayRsa)
+        );
         assert_eq!(default_sign_scheme("paypal"), None);
     }
 
@@ -386,7 +328,10 @@ mod tests {
         assert_eq!(fields.get("total_amount"), Some(&"0.01".to_owned()));
         assert_eq!(fields.get("app_id"), Some(&"2021000000000001".to_owned()));
         assert_eq!(fields.get("sign_type"), Some(&"RSA2".to_owned()));
-        assert_eq!(fields.get("notify_id"), Some(&"sdkwork-notify-42".to_owned()));
+        assert_eq!(
+            fields.get("notify_id"),
+            Some(&"sdkwork-notify-42".to_owned())
+        );
     }
 
     #[test]
@@ -398,7 +343,10 @@ mod tests {
         )
         .expect("parse form");
         assert_eq!(fields.get("out_trade_no"), Some(&"T1".to_owned()));
-        assert_eq!(fields.get("trade_status"), Some(&"TRADE_SUCCESS".to_owned()));
+        assert_eq!(
+            fields.get("trade_status"),
+            Some(&"TRADE_SUCCESS".to_owned())
+        );
         assert_eq!(fields.get("sign"), None);
     }
 }
