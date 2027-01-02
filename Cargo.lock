@@ -2623,6 +2623,7 @@ dependencies = [
  "rand_core 0.6.4",
  "rsa",
  "sdkwork-database-id",
+ "sdkwork-database-lifecycle",
  "sdkwork-iam-context-service",
  "sdkwork-iam-module-registry",
  "sdkwork-utils-rust",
@@ -2717,11 +2718,14 @@ dependencies = [
  "sdkwork-open-azure",
  "sdkwork-open-cloud",
  "sdkwork-open-core",
+ "sdkwork-open-github",
  "sdkwork-open-google",
+ "sdkwork-open-huawei",
  "sdkwork-open-livekit",
  "sdkwork-open-mailgun",
  "sdkwork-open-messaging",
  "sdkwork-open-meta",
+ "sdkwork-open-model",
  "sdkwork-open-payment",
  "sdkwork-open-paypal",
  "sdkwork-open-postmark",
@@ -2868,12 +2872,25 @@ version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "hex",
+ "hmac 0.12.1",
  "rand 0.8.8",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror",
+ "url",
+]
+
+[[package]]
+name = "sdkwork-open-github"
+version = "0.4.0"
+dependencies = [
+ "percent-encoding",
+ "sdkwork-open-core",
+ "serde",
+ "serde_json",
  "url",
 ]
 
@@ -2890,6 +2907,15 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "sdkwork-open-huawei"
+version = "0.4.0"
+dependencies = [
+ "percent-encoding",
+ "sdkwork-open-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -2939,6 +2965,10 @@ dependencies = [
  "sha2 0.10.9",
  "url",
 ]
+
+[[package]]
+name = "sdkwork-open-model"
+version = "0.4.0"
 
 [[package]]
 name = "sdkwork-open-payment"
@@ -3063,11 +3093,15 @@ version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "chrono",
+ "hex",
  "hmac 0.12.1",
  "sdkwork-open-core",
  "sdkwork-open-rtc",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
+ "url",
 ]
 
 [[package]]
