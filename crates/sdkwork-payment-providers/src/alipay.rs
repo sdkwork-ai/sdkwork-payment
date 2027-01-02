@@ -688,11 +688,13 @@ fn build_alipay_biz_content(
 /// Extracts the Alipay cashier form (`<form ...>...</form>`) and its action
 /// URL from a gateway form HTML document. Returns `None` when the text does
 /// not contain a form element.
+#[cfg(test)]
 fn extract_alipay_pay_form(text: &str) -> Option<(String, String)> {
     sdkwork_open_alipay::extract_pay_form(text)
 }
 
 /// Decodes the HTML entities that commonly appear inside gateway URLs.
+#[cfg(test)]
 fn decode_html_entities(value: &str) -> String {
     sdkwork_open_alipay::decode_html_entities(value)
 }
