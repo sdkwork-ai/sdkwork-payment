@@ -20,9 +20,9 @@ const ALIPAY_PROVIDER_CODE: &str = "alipay";
 const ALIPAY_GATEWAY_URL: &str = sdkwork_open_alipay::ALIPAY_GATEWAY;
 const ALIPAY_SANDBOX_GATEWAY_URL: &str = sdkwork_open_alipay::ALIPAY_SANDBOX_GATEWAY;
 /// `product_code` discriminator required by `alipay.trade.page.pay`.
-const ALIPAY_FAST_INSTANT_TRADE_PAY: &str = "FAST_INSTANT_TRADE_PAY";
+const ALIPAY_FAST_INSTANT_TRADE_PAY: &str = sdkwork_open_alipay::PRODUCT_FAST_INSTANT_TRADE_PAY;
 /// `product_code` discriminator required by `alipay.trade.wap.pay`.
-const ALIPAY_QUICK_WAP_WAY: &str = "QUICK_WAP_WAY";
+const ALIPAY_QUICK_WAP_WAY: &str = sdkwork_open_alipay::PRODUCT_QUICK_WAP_WAY;
 
 pub(crate) fn alipay_capabilities() -> &'static PaymentProviderCapabilities {
     &ALIPAY_CAPABILITIES
@@ -506,31 +506,8 @@ fn alipay_operation_outcome(
 }
 
 fn alipay_response_payload(method: &str, payload: Value) -> ProviderResult<Value> {
-    let response_key = format!("{}_response", method.replace('.', "_"));
-    let response = payload.get(&response_key).cloned().unwrap_or(payload);
-    let code = response
-        .get("code")
-        .and_then(Value::as_str)
-        .unwrap_or("10000");
-    if code != "10000" {
-        let sub_code = response
-            .get("sub_code")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty());
-        let message = response
-            .get("sub_msg")
-            .or_else(|| response.get("msg"))
-            .and_then(Value::as_str)
-            .unwrap_or("Alipay request failed");
-        let response_code = sub_code
-            .map(|sub_code| format!("{code}/{sub_code}"))
-            .unwrap_or_else(|| code.to_owned());
-        return Err(ProviderError::transport(
-            ALIPAY_PROVIDER_CODE,
-            format!("Alipay {method} failed ({response_code}): {message}"),
-        ));
-    }
-    Ok(response)
+    sdkwork_open_alipay::unwrap_response_payload(method, payload)
+        .map_err(|error| ProviderError::transport(ALIPAY_PROVIDER_CODE, error.to_string()))
 }
 
 fn parse_form_body(
@@ -556,24 +533,11 @@ fn parse_form_body(
 }
 
 fn form_value(fields: &[(String, String)], key: &str) -> Option<String> {
-    fields
-        .iter()
-        .find(|(field_key, _)| field_key == key)
-        .map(|(_, value)| value.to_owned())
+    sdkwork_open_alipay::form_field_value(fields, key)
 }
 
 fn canonical_form_payload(fields: &[(String, String)]) -> String {
-    let mut pairs = fields
-        .iter()
-        .filter(|(key, value)| key != "sign" && key != "sign_type" && !value.is_empty())
-        .map(|(key, value)| (key.as_str(), value.as_str()))
-        .collect::<Vec<_>>();
-    pairs.sort_unstable_by(|left, right| left.0.cmp(right.0));
-    pairs
-        .into_iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join("&")
+    sdkwork_open_alipay::canonical_form_payload(fields)
 }
 
 /// Canonical signed payload for an Alipay async notify form.
@@ -614,11 +578,7 @@ pub(crate) fn sign_alipay_canonical(
 
 
 fn form_fields_to_json(fields: &[(String, String)]) -> Value {
-    let mut object = serde_json::Map::new();
-    for (key, value) in fields {
-        object.insert(key.clone(), Value::String(value.clone()));
-    }
-    Value::Object(object)
+    sdkwork_open_alipay::form_fields_to_json(fields)
 }
 
 fn require_cny(currency: Option<&str>, operation: PaymentAdapterOperation) -> ProviderResult<()> {
@@ -729,38 +689,12 @@ fn build_alipay_biz_content(
 /// URL from a gateway form HTML document. Returns `None` when the text does
 /// not contain a form element.
 fn extract_alipay_pay_form(text: &str) -> Option<(String, String)> {
-    let lower = text.to_ascii_lowercase();
-    let form_start = lower.find("<form")?;
-    let form_end = lower[form_start..].find("</form>")? + form_start + "</form>".len();
-    let action_start = lower[form_start..].find("action=")? + form_start + "action=".len();
-    let action_bytes = text.as_bytes();
-    let url = match action_bytes.get(action_start).copied() {
-        Some(b'"') | Some(b'\'') => {
-            let quote = action_bytes[action_start] as char;
-            let url_start = action_start + 1;
-            let relative = text[url_start..].find(quote)?;
-            text[url_start..url_start + relative].to_owned()
-        }
-        _ => {
-            let rest = &text[action_start..];
-            let end = rest
-                .find(|character: char| character.is_whitespace() || character == '>')
-                .unwrap_or(rest.len());
-            text[action_start..action_start + end].to_owned()
-        }
-    };
-    Some((
-        text[form_start..form_end].to_owned(),
-        decode_html_entities(&url),
-    ))
+    sdkwork_open_alipay::extract_pay_form(text)
 }
 
 /// Decodes the HTML entities that commonly appear inside gateway URLs.
 fn decode_html_entities(value: &str) -> String {
-    value
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
+    sdkwork_open_alipay::decode_html_entities(value)
 }
 
 fn alipay_timeout_express(expires_at: Option<&str>) -> ProviderResult<Option<String>> {
@@ -829,30 +763,11 @@ fn validate_alipay_refund_request(
 /// Synchronous responses carry no trade id, so the merchant order number keeps
 /// the attempt reference stable for later provider queries.
 fn normalize_alipay_redirect_response(method_key: &str, out_trade_no: &str, text: &str) -> Value {
-    let mut normalized = serde_json::Map::new();
-    if method_key == "alipay_app" {
-        if !text.trim().is_empty() {
-            normalized.insert("orderStr".to_owned(), json!(text));
-        }
-    } else if let Some((form, action)) = extract_alipay_pay_form(text) {
-        normalized.insert("payForm".to_owned(), json!(form));
-        normalized.insert("redirect_url".to_owned(), json!(action));
-    } else if !text.trim().is_empty() {
-        normalized.insert("redirect_url".to_owned(), json!(text));
-    }
-    normalized.insert("out_trade_no".to_owned(), json!(out_trade_no));
-    Value::Object(normalized)
+    sdkwork_open_alipay::normalize_redirect_response(method_key, out_trade_no, text)
 }
 
 fn alipay_method_for_key(method_key: &str) -> (&'static str, Option<&'static str>) {
-    match method_key {
-        "alipay" | "alipay_qr" => ("alipay.trade.precreate", Some("qr_code")),
-        "alipay_pc" => ("alipay.trade.page.pay", None),
-        "alipay_wap" => ("alipay.trade.wap.pay", None),
-        "alipay_app" => ("alipay.trade.app.pay", None),
-        "alipay_jsapi" => ("alipay.trade.create", None),
-        _ => ("alipay.trade.precreate", Some("qr_code")),
-    }
+    sdkwork_open_alipay::method_for_key(method_key)
 }
 
 fn percent_decode(value: &str, operation: PaymentAdapterOperation) -> ProviderResult<String> {
