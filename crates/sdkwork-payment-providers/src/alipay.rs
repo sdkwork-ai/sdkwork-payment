@@ -1,13 +1,8 @@
 use std::fmt;
 use std::sync::Arc;
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use rsa::pkcs1v15::{Signature, SigningKey, VerifyingKey};
-use rsa::pkcs8::DecodePublicKey;
-use rsa::signature::{SignatureEncoding, Signer, Verifier};
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::RsaPrivateKey;
 use serde_json::{json, Value};
-use sha2::Sha256;
 
 use crate::adapter::{
     metadata_string, normalized_optional, require_non_empty, require_positive_amount,
@@ -23,7 +18,7 @@ use crate::money::minor_to_decimal_string;
 
 const ALIPAY_PROVIDER_CODE: &str = "alipay";
 const ALIPAY_GATEWAY_URL: &str = sdkwork_open_alipay::ALIPAY_GATEWAY;
-const ALIPAY_SANDBOX_GATEWAY_URL: &str = "https://openapi-sandbox.dl.alipaydev.com/gateway.do";
+const ALIPAY_SANDBOX_GATEWAY_URL: &str = sdkwork_open_alipay::ALIPAY_SANDBOX_GATEWAY;
 /// `product_code` discriminator required by `alipay.trade.page.pay`.
 const ALIPAY_FAST_INSTANT_TRADE_PAY: &str = "FAST_INSTANT_TRADE_PAY";
 /// `product_code` discriminator required by `alipay.trade.wap.pay`.
@@ -85,12 +80,17 @@ impl fmt::Debug for AlipayPaymentProviderConfig {
 /// The open platform exports PKCS#1; tooling elsewhere emits PKCS#8. Trying
 /// both keeps a valid key from being mistaken for missing credentials.
 pub fn parse_merchant_private_key(private_key_pem: &str) -> ProviderResult<RsaPrivateKey> {
-    crate::rsa_pem::parse_rsa_private_key_pem("Alipay", private_key_pem)
+    sdkwork_open_alipay::load_private_key(private_key_pem).map_err(|error| {
+        ProviderError::invalid_request(
+            PaymentAdapterOperation::CreatePaymentIntent,
+            format!(
+                "invalid Alipay merchant private key (PKCS#8 or PKCS#1 PEM required): {error}"
+            ),
+        )
+    })
 }
 
 pub struct RsaAlipaySigner {
-    signing_key: SigningKey<Sha256>,
-    verifying_key: VerifyingKey<Sha256>,
     private_key_pem: String,
     alipay_public_key_pem: String,
 }
@@ -103,17 +103,14 @@ impl RsaAlipaySigner {
     /// export instead. Both forms are accepted so a valid key never looks like
     /// an unconfigured provider.
     pub fn from_pem(private_key_pem: &str, alipay_public_key_pem: &str) -> ProviderResult<Self> {
-        let private_key = parse_merchant_private_key(private_key_pem)?;
-        let public_key =
-            RsaPublicKey::from_public_key_pem(alipay_public_key_pem).map_err(|error| {
-                ProviderError::invalid_request(
-                    PaymentAdapterOperation::VerifyWebhook,
-                    format!("invalid Alipay platform public key: {error}"),
-                )
-            })?;
+        parse_merchant_private_key(private_key_pem)?;
+        sdkwork_open_alipay::load_public_key(alipay_public_key_pem).map_err(|error| {
+            ProviderError::invalid_request(
+                PaymentAdapterOperation::VerifyWebhook,
+                format!("invalid Alipay platform public key: {error}"),
+            )
+        })?;
         Ok(Self {
-            signing_key: SigningKey::<Sha256>::new(private_key),
-            verifying_key: VerifyingKey::<Sha256>::new(public_key),
             private_key_pem: private_key_pem.to_owned(),
             alipay_public_key_pem: alipay_public_key_pem.to_owned(),
         })
@@ -121,28 +118,27 @@ impl RsaAlipaySigner {
 
     #[allow(dead_code)]
     pub fn sign(&self, payload: &str) -> ProviderResult<String> {
-        let signature: Signature = self.signing_key.sign(payload.as_bytes());
-        Ok(BASE64.encode(signature.to_bytes()))
+        sdkwork_open_alipay::sign_content(&self.private_key_pem, payload).map_err(|error| {
+            ProviderError::invalid_request(
+                PaymentAdapterOperation::CreatePaymentIntent,
+                format!("Alipay RSA2 signing failed: {error}"),
+            )
+        })
     }
 
     #[allow(dead_code)]
     pub fn verify(&self, payload: &str, signature: &str) -> ProviderResult<bool> {
-        let decoded = BASE64.decode(signature).map_err(|error| {
+        sdkwork_open_alipay::verify_signature(
+            &self.alipay_public_key_pem,
+            payload,
+            signature,
+        )
+        .map_err(|error| {
             ProviderError::invalid_request(
                 PaymentAdapterOperation::VerifyWebhook,
-                format!("invalid Alipay signature encoding: {error}"),
+                format!("Alipay signature verification failed: {error}"),
             )
-        })?;
-        let signature = Signature::try_from(decoded.as_slice()).map_err(|error| {
-            ProviderError::invalid_request(
-                PaymentAdapterOperation::VerifyWebhook,
-                format!("invalid Alipay signature: {error}"),
-            )
-        })?;
-        Ok(self
-            .verifying_key
-            .verify(payload.as_bytes(), &signature)
-            .is_ok())
+        })
     }
     fn private_key_pem(&self) -> &str { &self.private_key_pem }
     fn alipay_public_key_pem(&self) -> &str { &self.alipay_public_key_pem }
@@ -608,10 +604,12 @@ pub(crate) fn sign_alipay_canonical(
     private_key_pem: &str,
     canonical: &str,
 ) -> ProviderResult<String> {
-    let private_key = parse_merchant_private_key(private_key_pem)?;
-    let signing_key = SigningKey::<Sha256>::new(private_key);
-    let signature: Signature = signing_key.sign(canonical.as_bytes());
-    Ok(BASE64.encode(signature.to_bytes()))
+    sdkwork_open_alipay::sign_content(private_key_pem, canonical).map_err(|error| {
+        ProviderError::invalid_request(
+            PaymentAdapterOperation::CreatePaymentIntent,
+            format!("Alipay RSA2 signing failed: {error}"),
+        )
+    })
 }
 
 
