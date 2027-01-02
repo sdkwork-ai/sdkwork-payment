@@ -354,13 +354,13 @@ impl WeChatPayProviderAdapter {
 
 /// V3 JSAPI 调起签名串：`{appId}\n{timeStamp}\n{nonceStr}\n{package}\n`。
 fn wechat_jsapi_sign_payload(app_id: &str, timestamp: &str, nonce: &str, package: &str) -> String {
-    format!("{app_id}\n{timestamp}\n{nonce}\n{package}\n")
+    sdkwork_wechat_payment::jsapi_pay_sign_payload(app_id, timestamp, nonce, package)
 }
 
 /// V3 App 调起签名串：`{appId}\n{timeStamp}\n{nonceStr}\n{prepayId}\n`
 /// （第 4 行为裸 prepayId，不带 `prepay_id=` 前缀）。
 fn wechat_app_sign_payload(app_id: &str, timestamp: &str, nonce: &str, prepay_id: &str) -> String {
-    format!("{app_id}\n{timestamp}\n{nonce}\n{prepay_id}\n")
+    sdkwork_wechat_payment::app_pay_sign_payload(app_id, timestamp, nonce, prepay_id)
 }
 
 /// JSAPI（`wx.requestPayment`）调起参数键集。
@@ -371,14 +371,7 @@ fn build_wechat_jsapi_invoke_params(
     nonce: &str,
     pay_sign: &str,
 ) -> Value {
-    json!({
-        "appId": app_id,
-        "timeStamp": timestamp,
-        "nonceStr": nonce,
-        "package": format!("prepay_id={prepay_id}"),
-        "signType": "RSA",
-        "paySign": pay_sign,
-    })
+    sdkwork_wechat_payment::jsapi_invoke_params(app_id, prepay_id, timestamp, nonce, pay_sign)
 }
 
 /// 原生 App SDK（PayReq）调起参数键集：partnerid/prepayid/package=Sign=WXPay。
@@ -390,15 +383,7 @@ fn build_wechat_app_invoke_params(
     nonce: &str,
     sign: &str,
 ) -> Value {
-    json!({
-        "appid": app_id,
-        "partnerid": mch_id,
-        "prepayid": prepay_id,
-        "package": "Sign=WXPay",
-        "noncestr": nonce,
-        "timestamp": timestamp,
-        "sign": sign,
-    })
+    sdkwork_wechat_payment::app_invoke_params(app_id, mch_id, prepay_id, timestamp, nonce, sign)
 }
 
 impl PaymentProviderAdapter for WeChatPayProviderAdapter {
@@ -545,9 +530,9 @@ impl PaymentProviderAdapter for WeChatPayProviderAdapter {
             )?;
             let response = self
                 .client
-                .get(&format!(
-                    "/v3/pay/transactions/out-trade-no/{out_trade_no}?mchid={}",
-                    self.config.mch_id
+                .get(&sdkwork_wechat_payment::transaction_query_path(
+                    &out_trade_no,
+                    &self.config.mch_id,
                 ))
                 .await?;
             wechat_pay_operation_outcome(PaymentAdapterOperation::QueryPaymentIntent, response)
@@ -571,7 +556,7 @@ impl PaymentProviderAdapter for WeChatPayProviderAdapter {
             )?;
             self.client
                 .post_json(
-                    &format!("/v3/pay/transactions/out-trade-no/{out_trade_no}/close"),
+                    &sdkwork_wechat_payment::transaction_close_path(&out_trade_no),
                     json!({ "mchid": self.config.mch_id }),
                 )
                 .await?;
@@ -643,7 +628,7 @@ impl PaymentProviderAdapter for WeChatPayProviderAdapter {
             }
             let response = self
                 .client
-                .post_json("/v3/refund/domestic/refunds", payload)
+                .post_json(sdkwork_wechat_payment::DOMESTIC_REFUND_PATH, payload)
                 .await?;
             wechat_pay_operation_outcome(PaymentAdapterOperation::CreateRefund, response)
         })
@@ -666,7 +651,7 @@ impl PaymentProviderAdapter for WeChatPayProviderAdapter {
             )?;
             let response = self
                 .client
-                .get(&format!("/v3/refund/domestic/refunds/{out_refund_no}"))
+                .get(&sdkwork_wechat_payment::refund_query_path(&out_refund_no))
                 .await?;
             wechat_pay_operation_outcome(PaymentAdapterOperation::QueryRefund, response)
         })
@@ -808,31 +793,12 @@ fn wechat_pay_operation_outcome(
     operation: PaymentAdapterOperation,
     response: Value,
 ) -> ProviderResult<PaymentProviderOperationOutcome> {
-    // The V3 down-order responses carry a single scenario-specific field:
-    // native → `code_url`, jsapi/app → `prepay_id`, h5 → `h5_url`; query and
-    // refund responses carry `id`/`out_trade_no`/`refund_id`. The chain covers
-    // every response shape so no down-order can fail on the id extraction.
-    let native_id = response
-        .get("id")
-        .and_then(Value::as_str)
-        .or_else(|| response.get("refund_id").and_then(Value::as_str))
-        .or_else(|| response.get("out_trade_no").and_then(Value::as_str))
-        .or_else(|| response.get("out_refund_no").and_then(Value::as_str))
-        .or_else(|| response.get("prepay_id").and_then(Value::as_str))
-        .or_else(|| response.get("code_url").and_then(Value::as_str))
-        .or_else(|| response.get("h5_url").and_then(Value::as_str))
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            ProviderError::invalid_response(operation, "WeChat Pay response is missing id")
-        })?;
+    let parsed = sdkwork_wechat_payment::parse_operation_response(&response)
+        .map_err(|message| ProviderError::invalid_response(operation, message))?;
     Ok(PaymentProviderOperationOutcome {
         provider_code: WECHAT_PAY_PROVIDER_CODE.to_owned(),
-        native_id: Some(native_id),
-        raw_status: response
-            .get("trade_state")
-            .or_else(|| response.get("status"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        native_id: Some(parsed.native_id),
+        raw_status: parsed.raw_status,
         payload: response,
     })
 }
@@ -989,9 +955,7 @@ fn parse_body_json(body: &[u8]) -> ProviderResult<Value> {
 }
 
 fn parse_webhook_event_id(body: &[u8]) -> Option<String> {
-    serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|payload| payload.get("id").and_then(Value::as_str).map(str::to_owned))
+    sdkwork_wechat_payment::webhook_event_id(body)
 }
 
 fn unix_timestamp() -> u64 {
@@ -1002,11 +966,7 @@ fn unix_timestamp() -> u64 {
 }
 
 fn wechat_webhook_timestamp_is_fresh(timestamp: &str, now: u64, tolerance_seconds: u64) -> bool {
-    timestamp
-        .trim()
-        .parse::<u64>()
-        .map(|timestamp| now.abs_diff(timestamp) <= tolerance_seconds)
-        .unwrap_or(false)
+    sdkwork_wechat_payment::webhook_timestamp_is_fresh(timestamp, now, tolerance_seconds)
 }
 
 /// Maps a method_key to the WeChat Pay V3 API path.
@@ -1017,19 +977,8 @@ fn wechat_webhook_timestamp_is_fresh(timestamp: &str, now: u64, tolerance_second
 /// - `wechat_h5`     → `/v3/pay/transactions/h5`     (H5, returns `h5_url`)
 /// - `wechat_app`    → `/v3/pay/transactions/app`    (App, returns `prepay_id`)
 fn wechat_pay_path_for_key(method_key: &str) -> Option<&'static str> {
-    match method_key {
-        // The generic `wechat_pay` key is the pre-scene checkout contract
-        // (ADR-20260721: seeds are compatibility data); it keeps resolving to
-        // the scan-first Native trade.
-        "wechat_native" | "wechat_pay" | "wechat" => Some("/v3/pay/transactions/native"),
-        "wechat_jsapi" => Some("/v3/pay/transactions/jsapi"),
-        "wechat_h5" => Some("/v3/pay/transactions/h5"),
-        "wechat_app" => Some("/v3/pay/transactions/app"),
-        _ => None,
-    }
+    sdkwork_wechat_payment::pay_path_for_key(method_key)
 }
-
-
 
 /// Signs a WeChat Pay API v3 message with the merchant private key.
 ///
