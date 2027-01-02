@@ -46,6 +46,7 @@ enum HttpAttempt {
 #[derive(Clone)]
 pub struct ReqwestHttpClient {
     client: Client,
+    #[allow(dead_code)]
     base_url: String,
     default_headers: Vec<(String, String)>,
 }
@@ -65,6 +66,7 @@ impl ReqwestHttpClient {
         })
     }
 
+    #[allow(dead_code)]
     pub fn with_bearer_auth(mut self, token: impl Into<String>) -> Self {
         self.default_headers.push((
             AUTHORIZATION.to_string(),
@@ -73,6 +75,7 @@ impl ReqwestHttpClient {
         self
     }
 
+    #[allow(dead_code)]
     pub fn post_form<'a>(
         &'a self,
         provider_code: &'a str,
@@ -112,6 +115,7 @@ impl ReqwestHttpClient {
         })
     }
 
+    #[allow(dead_code)]
     pub fn get<'a>(
         &'a self,
         provider_code: &'a str,
@@ -299,6 +303,7 @@ fn jittered_backoff(attempt_index: u32) -> Duration {
     half + Duration::from_millis(jitter)
 }
 
+#[allow(dead_code)]
 fn json_from_attempt(provider_code: &str, attempt: HttpAttempt) -> ProviderResult<Value> {
     match attempt {
         HttpAttempt::Success { body_text, .. } => {

@@ -157,7 +157,7 @@ pub fn product_payer_requirements(method_key: &str) -> &'static [PaymentProductR
     let belongs = |requirement: &PaymentProductRequirement| {
         requirement.method_key.eq_ignore_ascii_case(normalized)
     };
-    let Some(start) = PAYER_REQUIREMENTS.iter().position(|item| belongs(item)) else {
+    let Some(start) = PAYER_REQUIREMENTS.iter().position(&belongs) else {
         return EMPTY;
     };
     let run = PAYER_REQUIREMENTS[start..]

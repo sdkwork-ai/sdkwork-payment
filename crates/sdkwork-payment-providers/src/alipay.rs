@@ -654,6 +654,7 @@ fn validate_config_secret(field: &str, value: &str) -> ProviderResult<()> {
 ///
 /// `buyer_id` is required for `alipay_jsapi` (buyer's openid in alipay) and
 /// read from `metadata.buyer_id`.
+#[allow(clippy::too_many_arguments)]
 fn build_alipay_biz_content(
     out_trade_no: &str,
     amount_minor: i64,

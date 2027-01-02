@@ -279,6 +279,7 @@ pub fn private_key_signs(pem: &str) -> ProviderResult<()> {
 
 /// The message a signature covers, for diagnostics that must explain what a
 /// verifier will reconstruct.
+#[cfg(test)]
 #[must_use]
 pub fn signed_message_for(scheme: NotificationSignScheme, body: &str, timestamp: i64, nonce: &str) -> String {
     match scheme {

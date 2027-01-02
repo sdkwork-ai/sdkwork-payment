@@ -2,14 +2,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use rsa::pkcs1v15::{Signature, SigningKey};
-use rsa::signature::{SignatureEncoding, Signer};
-use rsa::RsaPrivateKey;
 use serde_json::{json, Value};
 use sdkwork_wechat_payment::{decrypt_notification_bytes, MerchantSigner, PlatformVerifier};
 use sdkwork_wechat_protocol::config::DEFAULT_PAYMENT_BASE_URL;
-use sha2::Sha256;
 
 use crate::adapter::{
     metadata_string, normalized_optional, require_non_empty, require_positive_amount,
@@ -1062,12 +1057,6 @@ pub(crate) fn sign_wechat_pay_message(
         })
 }
 
-fn sign_rsa_sha256(private_key: &RsaPrivateKey, payload: &str) -> String {
-    let signature: Signature =
-        SigningKey::<Sha256>::new(private_key.clone()).sign(payload.as_bytes());
-    BASE64.encode(signature.to_bytes())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1075,7 +1064,7 @@ mod tests {
         unix_timestamp, verify_wechat_pay_response_signature, wechat_app_sign_payload,
         wechat_jsapi_sign_payload, wechat_pay_operation_outcome, wechat_pay_path_for_key,
         wechat_webhook_timestamp_is_fresh, WeChatPayProviderAdapter, WeChatPayProviderConfig,
-        sign_rsa_sha256, WeChatPayRsaCrypto, WeChatPaySignVerifyMode,
+        WeChatPayRsaCrypto, WeChatPaySignVerifyMode,
     };
     use crate::error::ProviderError;
     use crate::adapter::{
@@ -1088,6 +1077,12 @@ mod tests {
     use rsa::signature::{SignatureEncoding, Signer};
     use rsa::{RsaPrivateKey, RsaPublicKey};
     use sha2::Sha256;
+
+    fn sign_rsa_sha256(private_key: &RsaPrivateKey, payload: &str) -> String {
+        let signature: Signature =
+            SigningKey::<Sha256>::new(private_key.clone()).sign(payload.as_bytes());
+        BASE64.encode(signature.to_bytes())
+    }
 
     fn rsa_keypair_pem() -> (String, String) {
         let mut rng = rand::thread_rng();
