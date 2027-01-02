@@ -170,7 +170,27 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
                     idempotency_key.as_deref(),
                 )
                 .await?;
-            stripe_operation_outcome(PaymentAdapterOperation::CreatePaymentIntent, response)
+            let mut outcome =
+                stripe_operation_outcome(PaymentAdapterOperation::CreatePaymentIntent, response)?;
+            // Publishable keys are public identifiers, not secrets. Surfacing
+            // the account-configured key in the outcome lets the cashier/test
+            // console load Stripe.js without requiring a process-wide
+            // STRIPE_PUBLISHABLE_KEY env var.
+            if let Some(publishable_key) = self
+                .config
+                .publishable_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                if let Some(payload) = outcome.payload.as_object_mut() {
+                    payload.insert(
+                        "publishable_key".to_owned(),
+                        serde_json::Value::String(publishable_key.to_owned()),
+                    );
+                }
+            }
+            Ok(outcome)
         })
     }
 

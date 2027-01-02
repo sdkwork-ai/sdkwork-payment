@@ -38,6 +38,17 @@ pub async fn cancel_provider_payment(
         // PayPal orders are addressed by their PayPal order id, which the
         // attempt stored as the provider transaction id at creation.
         "paypal" => provider_transaction_id.unwrap_or(out_trade_no),
+        // Adyen modifications are addressed by the original payment's
+        // `pspReference` (stored as provider_transaction_id), not by the
+        // merchant reference (`out_trade_no`).
+        "adyen" => provider_transaction_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                CommerceServiceError::conflict(
+                    "Adyen cancel requires the original provider payment reference",
+                )
+            })?,
         _ => out_trade_no,
     };
     let idempotency_key = provider_operation_idempotency_key(
@@ -679,6 +690,19 @@ fn provider_refund_reference<'a>(
                 )
             });
     }
+    if provider_code == "adyen" {
+        // Adyen refunds address the original payment's pspReference stored as
+        // provider_transaction_id; the merchant reference is not a valid path
+        // resource.
+        return provider_transaction_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                CommerceServiceError::conflict(
+                    "Adyen refund requires the original provider payment reference",
+                )
+            });
+    }
     Ok(out_trade_no)
 }
 
@@ -743,6 +767,14 @@ mod tests {
                 .expect("WeChat merchant reference"),
             "trade-1"
         );
+        // Adyen refund/cancel paths take the original pspReference, never the
+        // merchant order number.
+        assert_eq!(
+            provider_refund_reference("adyen", "order-1", Some("8836123456789012"))
+                .expect("Adyen pspReference"),
+            "8836123456789012"
+        );
+        assert!(provider_refund_reference("adyen", "order-1", None).is_err());
     }
 
     #[test]

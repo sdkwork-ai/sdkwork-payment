@@ -15,7 +15,7 @@ use crate::adapter::{
     RefundMode,
 };
 use crate::error::{ProviderError, ProviderResult};
-use crate::money::{currency_exponent, minor_to_decimal_string_for};
+use crate::money::{currency_exponent, ensure_currency_supported, minor_to_decimal_string_for};
 
 pub const PAYPAL_PROVIDER_CODE: &str = "paypal";
 
@@ -441,9 +441,9 @@ impl PaymentProviderAdapter for PayPalPaymentProviderAdapter {
 
 /// Formats a PayPal amount at the currency's own scale.
 ///
-/// PayPal accepts zero-decimal (JPY/KRW) and three-decimal (KWD/BHD) currencies.
-/// Formatting every amount as if it had two decimals would charge 100x (or 1/10x)
-/// for those currencies, so the value comes from the ISO exponent table instead.
+/// The settlement path only accepts two-decimal currencies (enforced by
+/// `require_currency`), but formatting through the ISO exponent table keeps
+/// this helper exact if a future storage migration lifts that restriction.
 fn paypal_amount_value(amount_minor: i64, currency: &str) -> String {
     minor_to_decimal_string_for(amount_minor, currency_exponent(currency))
 }
@@ -519,7 +519,20 @@ fn require_currency(
             "PayPal currency must be an ISO 4217 three-letter code",
         ));
     }
-    Ok(currency.to_ascii_uppercase())
+    let currency = currency.to_ascii_uppercase();
+    // The settlement path stores and compares two-decimal minor units, so
+    // accepting a zero- or three-decimal currency here would charge at the
+    // wrong magnitude and break query/webhook amount comparisons. Keep the
+    // adapter's create/refund guard aligned with its declared capability.
+    if ensure_currency_supported(&currency).is_err() {
+        return Err(ProviderError::invalid_request(
+            operation,
+            format!(
+                "PayPal currency {currency} is not supported: it does not use two decimal places"
+            ),
+        ));
+    }
+    Ok(currency)
 }
 
 fn require_url_safe_trade_no(
@@ -693,6 +706,14 @@ mod tests {
         );
         assert!(require_currency(Some("US"), PaymentAdapterOperation::CreatePaymentIntent).is_err());
         assert!(require_currency(None, PaymentAdapterOperation::CreatePaymentIntent).is_err());
+        // Non-two-decimal currencies are rejected before a PayPal request can
+        // be built; query/webhook amount conversion assumes two decimals.
+        for code in ["JPY", "KRW", "KWD", "BHD"] {
+            assert!(
+                require_currency(Some(code), PaymentAdapterOperation::CreatePaymentIntent).is_err(),
+                "{code} must be rejected"
+            );
+        }
     }
 
     fn paypal_test_adapter(webhook_id: Option<&str>) -> PayPalPaymentProviderAdapter {

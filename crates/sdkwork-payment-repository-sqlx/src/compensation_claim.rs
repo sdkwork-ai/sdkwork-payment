@@ -121,7 +121,10 @@ pub async fn list_due_compensation_partitions_postgres(
               AND COALESCE(o.payment_status, '') <> 'success'
               AND EXTRACT(EPOCH FROM pa.updated_at) <= $1
             UNION
-            -- Paid membership orders whose delivery never completed.
+            -- Paid orders whose owned fulfillment never completed (membership,
+            -- points/token-bank/account value recharge). The claim re-enters the
+            -- idempotent settlement dispatch so the benefit is delivered or the
+            -- bounded retry counter retires a permanently invalid order.
             SELECT pa.tenant_id, pa.organization_id
             FROM commerce_payment_attempt pa
             JOIN commerce_order o
@@ -130,9 +133,13 @@ pub async fn list_due_compensation_partitions_postgres(
              AND o.organization_id = pa.organization_id
             WHERE pa.status = 'succeeded'
               AND pa.deleted_at IS NULL
-              AND o.subject = 'membership'
+              AND o.subject IN (
+                    'membership', 'points_recharge', 'token_bank_recharge',
+                    'token_bank_plan_purchase', 'token_bank_plan_renewal',
+                    'account_recharge_package', 'coupon_recharge'
+                  )
               AND LOWER(COALESCE(o.status, '')) = 'paid'
-              AND LOWER(COALESCE(o.fulfillment_status, '')) = 'unfulfilled'
+              AND LOWER(COALESCE(o.fulfillment_status, '')) IN ('unfulfilled', 'failed')
               AND LOWER(COALESCE(o.payment_status, '')) IN ('success', 'succeeded', 'paid')
               AND COALESCE(o.fulfillment_credit_attempt, 0) < 8
               AND COALESCE(o.refund_status, 'none') NOT IN (
@@ -364,14 +371,16 @@ pub async fn claim_succeeded_unsettled_payment_attempts_postgres(
     Ok(claimed)
 }
 
-/// Claims paid membership orders whose fulfillment never completed.
+/// Claims paid orders across every internally fulfilled subject whose delivery
+/// milestone never completed (membership, points recharge, token-bank recharge,
+/// token-bank plan purchase/renewal, account recharge package, coupon recharge).
 ///
 /// The payment is confirmed (`commerce_order.payment_status = success`) and
-/// the order is `paid`, but the membership fulfillment port never accepted the
-/// settlement (`fulfillment_status = 'unfulfilled'`): its call failed after
-/// the PSP webhook retry window, so the entitlement was never credited. The
+/// the order is `paid`, but the capability fulfillment never completed
+/// (`fulfillment_status` is `unfulfilled` or `failed`): its call failed after
+/// the PSP webhook retry window, so the benefit was never credited. The
 /// compensation worker re-enters the same notify pipeline with the already
-/// succeeded attempt; membership fulfillment is idempotent by order id, so a
+/// succeeded attempt; every fulfillment path is idempotent by order id, so a
 /// retry delivers exactly once.
 ///
 /// The claim is bounded: `record_membership_fulfillment_retry_failure`
@@ -408,9 +417,13 @@ pub async fn claim_paid_unfulfilled_membership_attempts_postgres(
           AND pa.organization_id = CAST($2 AS TEXT)
           AND pa.status = 'succeeded'
           AND pa.deleted_at IS NULL
-          AND o.subject = 'membership'
+          AND o.subject IN (
+                'membership', 'points_recharge', 'token_bank_recharge',
+                'token_bank_plan_purchase', 'token_bank_plan_renewal',
+                'account_recharge_package', 'coupon_recharge'
+              )
           AND LOWER(COALESCE(o.status, '')) = 'paid'
-          AND LOWER(COALESCE(o.fulfillment_status, '')) = 'unfulfilled'
+          AND LOWER(COALESCE(o.fulfillment_status, '')) IN ('unfulfilled', 'failed')
           AND LOWER(COALESCE(o.payment_status, '')) IN ('success', 'succeeded', 'paid')
           AND COALESCE(o.fulfillment_credit_attempt, 0) < 8
           AND COALESCE(o.refund_status, 'none') NOT IN (

@@ -1431,10 +1431,17 @@ async fn create_test_payment(
             pay_url: attempt.payment_params.get("payUrl").cloned(),
             pay_form: attempt.payment_params.get("payForm").cloned(),
             client_secret: attempt.payment_params.get("clientSecret").cloned(),
-            publishable_key: std::env::var("STRIPE_PUBLISHABLE_KEY")
-                .ok()
+            publishable_key: attempt
+                .payment_params
+                .get("publishableKey")
                 .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty()),
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    std::env::var("STRIPE_PUBLISHABLE_KEY")
+                        .ok()
+                        .map(|value| value.trim().to_owned())
+                        .filter(|value| !value.is_empty())
+                }),
             launch_kind: test_payment_launch_kind(&attempt.provider_code, &attempt.payment_params)
                 .as_str()
                 .to_owned(),
@@ -2134,6 +2141,8 @@ fn declared_launch_kind(provider_code: &str, method_key: &str) -> &'static str {
         ("sandbox", _) => "local_sandbox",
         ("stripe", _) => "card",
         ("paypal", _) => "redirect",
+        ("adyen", "adyen_card" | "adyen_apple_pay" | "adyen_google_pay") => "card",
+        ("adyen", "adyen_ideal") => "redirect",
         (_, "wechat_native") | (_, "wechat_pay") | (_, "alipay_qr") => "qr_code",
         (_, "wechat_h5") | (_, "alipay_wap") | (_, "alipay_pc") => "redirect",
         (_, "wechat_jsapi") | (_, "alipay_jsapi") => "jsapi",

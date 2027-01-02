@@ -449,10 +449,15 @@ pub(crate) fn client_platform_for_payment_scene(scene: &str) -> String {
         | "sandbox_test" => {
             "api".to_owned()
         }
-        "wechat_jsapi" | "alipay_jsapi" | "jsapi" | "miniprogram" => "mini_program".to_owned(),
+        "wechat_jsapi" | "alipay_jsapi" | "jsapi" | "miniprogram" | "mini_program" => {
+            "mini_program".to_owned()
+        }
         "wechat_app" | "alipay_app" | "app" => "app".to_owned(),
         "wechat_h5" | "alipay_wap" | "alipay_pc" | "wechat_pc" | "h5" | "pc" | "wap" | "web"
-        | "alipay" | "mobile_cashier_h5" | "stripe_card" | "apple_pay" | "google_pay" | "card" => {
+        | "alipay" | "mobile_cashier_h5" | "stripe_card" | "stripe_apple_pay"
+        | "stripe_google_pay" | "stripe_alipay" | "stripe_wechat_pay" | "adyen_card"
+        | "adyen_apple_pay" | "adyen_google_pay" | "adyen_ideal" | "paypal" | "apple_pay"
+        | "google_pay" | "card" => {
             "web".to_owned()
         }
         other => other.to_owned(),
@@ -723,6 +728,10 @@ mod tests {
         assert_eq!(client_platform_for_payment_scene("alipay_wap"), "web");
         assert_eq!(client_platform_for_payment_scene("mobile_cashier_h5"), "web");
         assert_eq!(client_platform_for_payment_scene("h5"), "web");
+        assert_eq!(client_platform_for_payment_scene("stripe_apple_pay"), "web");
+        assert_eq!(client_platform_for_payment_scene("paypal"), "web");
+        assert_eq!(client_platform_for_payment_scene("adyen_card"), "web");
+        assert_eq!(client_platform_for_payment_scene("adyen_ideal"), "web");
         // Already-platform or unknown labels keep their (lower-cased) value.
         assert_eq!(client_platform_for_payment_scene("mini_program"), "mini_program");
         assert_eq!(client_platform_for_payment_scene("web"), "web");

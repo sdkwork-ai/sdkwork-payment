@@ -200,6 +200,9 @@ fn payment_params_from_provider(
         // Stripe hands the browser a client secret and confirms via Stripe.js.
         params.insert("clientSecret".to_owned(), secret);
         params.insert("nextAction".to_owned(), "stripe_confirm".to_owned());
+        if let Some(publishable_key) = first_str(&["publishable_key"]) {
+            params.insert("publishableKey".to_owned(), publishable_key);
+        }
     } else if let Some(url) = first_str(&["approve_url", "h5_url", "redirect_url"]) {
         // Hosted approval page (PayPal), mobile-browser cashier (WeChat H5) or
         // the Alipay WAP/PC cashier — all navigations.
@@ -233,10 +236,8 @@ fn cashier_url_from_provider(
             .get("code_url")
             .and_then(Value::as_str)
             .map(str::to_owned),
-        "stripe" => outcome
-            .native_id
-            .as_ref()
-            .map(|id| format!("stripe://payment_intent/{id}")),
+        // Stripe returns a client secret confirmed through Stripe.js, not a
+        // cashier URL; a synthetic `stripe://` scheme is not launchable.
         _ => None,
     }
 }
