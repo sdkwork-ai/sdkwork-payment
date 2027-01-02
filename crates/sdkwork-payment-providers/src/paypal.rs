@@ -451,37 +451,18 @@ fn paypal_order_outcome(
     operation: PaymentAdapterOperation,
     response: Value,
 ) -> ProviderResult<PaymentProviderOperationOutcome> {
-    let native_id = response
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            ProviderError::invalid_response(operation, "PayPal order response is missing id")
-        })?;
+    let parsed = sdkwork_open_paypal::parse_order_response(&response)
+        .map_err(|message| ProviderError::invalid_response(operation, message))?;
     let mut payload = response;
-    let approve_url = payload
-        .get("links")
-        .and_then(Value::as_array)
-        .and_then(|links| {
-            links
-                .iter()
-                .find(|link| link.get("rel").and_then(Value::as_str) == Some("approve"))
-                .and_then(|link| link.get("href"))
-                .and_then(Value::as_str)
-        })
-        .map(str::to_owned);
-    if let Some(approve_url) = approve_url {
+    if let Some(approve_url) = parsed.approve_url {
         if let Some(object) = payload.as_object_mut() {
             object.insert("approve_url".to_owned(), Value::String(approve_url));
         }
     }
     Ok(PaymentProviderOperationOutcome {
         provider_code: PAYPAL_PROVIDER_CODE.to_owned(),
-        native_id: Some(native_id),
-        raw_status: payload
-            .get("status")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        native_id: Some(parsed.native_id),
+        raw_status: parsed.raw_status,
         payload,
     })
 }
@@ -490,20 +471,12 @@ fn paypal_refund_outcome(
     operation: PaymentAdapterOperation,
     response: Value,
 ) -> ProviderResult<PaymentProviderOperationOutcome> {
-    let native_id = response
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            ProviderError::invalid_response(operation, "PayPal refund response is missing id")
-        })?;
+    let parsed = sdkwork_open_paypal::parse_refund_response(&response)
+        .map_err(|message| ProviderError::invalid_response(operation, message))?;
     Ok(PaymentProviderOperationOutcome {
         provider_code: PAYPAL_PROVIDER_CODE.to_owned(),
-        native_id: Some(native_id),
-        raw_status: response
-            .get("status")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        native_id: Some(parsed.native_id),
+        raw_status: parsed.raw_status,
         payload: response,
     })
 }
@@ -512,10 +485,8 @@ fn paypal_capture_resource(
     order: Value,
     operation: PaymentAdapterOperation,
 ) -> ProviderResult<Value> {
-    order
-        .pointer("/purchase_units/0/payments/captures/0")
+    sdkwork_open_paypal::capture_resource(&order)
         .cloned()
-        .filter(|capture| capture.get("id").and_then(Value::as_str).is_some())
         .ok_or_else(|| {
             ProviderError::invalid_response(
                 operation,
@@ -530,15 +501,7 @@ fn paypal_capture_resource(
 /// `commerce_refund` rows by the refund webhook family, never on the
 /// attempt status (mirrors the WeChat `REFUND` handling).
 fn paypal_event_payment_status(event_type: &str) -> Option<&'static str> {
-    match event_type.trim().to_ascii_uppercase().as_str() {
-        "PAYMENT.CAPTURE.COMPLETED" | "CHECKOUT.ORDER.COMPLETED" => Some("COMPLETED"),
-        "CHECKOUT.ORDER.APPROVED" => Some("APPROVED"),
-        "PAYMENT.CAPTURE.PENDING" => Some("PENDING"),
-        "PAYMENT.CAPTURE.DENIED" | "PAYMENT.CAPTURE.DECLINED" => Some("DECLINED"),
-        "PAYMENT.CAPTURE.REVERSED" | "CHECKOUT.ORDER.VOIDED" => Some("VOIDED"),
-        // PAYMENT.CAPTURE.REFUNDED / REFUND.* settle refunds, not payments.
-        _ => None,
-    }
+    sdkwork_open_paypal::event_payment_status(event_type)
 }
 
 fn require_currency(
@@ -585,7 +548,7 @@ fn require_paypal_resource_id(
     field: &str,
 ) -> ProviderResult<String> {
     let value = require_non_empty(value, operation, field)?;
-    if value.contains('/') || value.contains('?') || value.contains('#') {
+    if !sdkwork_open_paypal::is_valid_resource_id(&value) {
         return Err(ProviderError::invalid_request(
             operation,
             format!("PayPal {field} must be a resource id, not a path or URL"),
