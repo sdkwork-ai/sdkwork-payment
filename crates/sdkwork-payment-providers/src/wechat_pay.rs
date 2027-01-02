@@ -146,12 +146,10 @@ impl WeChatPayRsaCrypto {
 
     /// 按验签模式构造 open-libs 验签器：微信支付公钥模式解析 SPKI 公钥 PEM；
     /// 平台证书模式解析 X.509 证书 PEM、校验有效期并提取 RSA 公钥。
-    pub fn verify_with_verification_key(
+    fn platform_verifier(
         mode: WeChatPaySignVerifyMode,
         verification_key_pem: &str,
-        payload: &str,
-        signature: &str,
-    ) -> ProviderResult<bool> {
+    ) -> ProviderResult<PlatformVerifier> {
         let verifier = match mode {
             WeChatPaySignVerifyMode::WeChatPayPublicKey => {
                 PlatformVerifier::new(verification_key_pem)
@@ -166,6 +164,16 @@ impl WeChatPayRsaCrypto {
                 format!("invalid WeChat Pay verification key: {error}"),
             )
         })?;
+        Ok(verifier)
+    }
+
+    pub fn verify_with_verification_key(
+        mode: WeChatPaySignVerifyMode,
+        verification_key_pem: &str,
+        payload: &str,
+        signature: &str,
+    ) -> ProviderResult<bool> {
+        let verifier = Self::platform_verifier(mode, verification_key_pem)?;
         Ok(verifier.verify(payload, signature).is_ok())
     }
 
@@ -226,11 +234,20 @@ impl WeChatPayApiClient {
         let timestamp = unix_timestamp().to_string();
         let nonce = format!("sdkwork-{timestamp}");
         let body_text = String::from_utf8_lossy(&body);
-        let sign_payload = format!("{method}\n{path}\n{timestamp}\n{nonce}\n{body_text}\n");
+        let sign_payload = sdkwork_wechat_payment::request_sign_payload(
+            method,
+            path,
+            &timestamp,
+            &nonce,
+            &body_text,
+        );
         let signature = self.crypto.sign(&sign_payload)?;
-        let authorization = format!(
-            "WECHATPAY2-SHA256-RSA2048 mchid=\"{}\",nonce_str=\"{}\",signature=\"{}\",timestamp=\"{}\",serial_no=\"{}\"",
-            self.config.mch_id, nonce, signature, timestamp, self.config.merchant_serial_no
+        let authorization = sdkwork_wechat_payment::authorization_header(
+            &self.config.mch_id,
+            &self.config.merchant_serial_no,
+            &nonce,
+            &timestamp,
+            &signature,
         );
         let mut headers = vec![
             ("Authorization".to_owned(), authorization),
@@ -857,62 +874,23 @@ fn verify_wechat_pay_response_signature(
     headers: &[(String, String)],
     body: &[u8],
 ) -> ProviderResult<()> {
-    let missing = ["wechatpay-timestamp", "wechatpay-nonce", "wechatpay-signature"]
-        .into_iter()
-        .filter(|name| optional_header(headers, name).is_none())
-        .collect::<Vec<_>>();
-    if !missing.is_empty() {
-        return Err(ProviderError::invalid_response(
-            PaymentAdapterOperation::QueryPaymentIntent,
-            format!(
-                "WeChat Pay response is missing required signature headers: {}",
-                missing.join(", ")
-            ),
-        ));
-    }
-    let timestamp = optional_header(headers, "wechatpay-timestamp").unwrap_or_default();
-    let nonce = optional_header(headers, "wechatpay-nonce").unwrap_or_default();
-    let signature = optional_header(headers, "wechatpay-signature").unwrap_or_default();
-    let serial = optional_header(headers, "wechatpay-serial");
-    if let Some(configured) = config.verification_serial_no.as_deref() {
-        match serial.as_deref() {
-            Some(header_serial) if header_serial == configured => {}
-            Some(_) => {
-                return Err(ProviderError::invalid_response(
-                    PaymentAdapterOperation::QueryPaymentIntent,
-                    "WeChat Pay response wechatpay-serial does not match the configured verification serial",
-                ))
-            }
-            None => {
-                return Err(ProviderError::invalid_response(
-                    PaymentAdapterOperation::QueryPaymentIntent,
-                    "WeChat Pay response header wechatpay-serial is required when a verification serial is configured",
-                ))
-            }
-        }
-    }
-    let body = std::str::from_utf8(body).map_err(|error| {
-        ProviderError::invalid_response(
-            PaymentAdapterOperation::QueryPaymentIntent,
-            format!("WeChat Pay response body must be UTF-8: {error}"),
-        )
+    let (payload, signature) = sdkwork_wechat_payment::signed_response_payload(
+        headers,
+        config.verification_serial_no.as_deref(),
+        body,
+    )
+    .map_err(|message| {
+        ProviderError::invalid_response(PaymentAdapterOperation::QueryPaymentIntent, message)
     })?;
-    let payload = format!("{timestamp}\n{nonce}\n{body}\n");
-    let verified = match config.verification_key_pem.as_deref() {
-        Some(verification_key_pem) => WeChatPayRsaCrypto::verify_with_verification_key(
-            config.sign_verify_mode,
-            verification_key_pem,
-            &payload,
-            &signature,
-        )?,
-        None => {
-            return Err(ProviderError::invalid_request(
-                PaymentAdapterOperation::QueryPaymentIntent,
-                "WeChat Pay verification key (platform certificate or WeChat Pay public key) is required for response verification",
-            ))
-        }
+    let Some(verification_key_pem) = config.verification_key_pem.as_deref() else {
+        return Err(ProviderError::invalid_request(
+            PaymentAdapterOperation::QueryPaymentIntent,
+            "WeChat Pay verification key (platform certificate or WeChat Pay public key) is required for response verification",
+        ));
     };
-    if !verified {
+    let verifier =
+        WeChatPayRsaCrypto::platform_verifier(config.sign_verify_mode, verification_key_pem)?;
+    if verifier.verify(&payload, &signature).is_err() {
         return Err(ProviderError::invalid_response(
             PaymentAdapterOperation::QueryPaymentIntent,
             "WeChat Pay response signature verification failed",
