@@ -164,7 +164,11 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
             append_flat_metadata(&mut form, &request.metadata);
 
             let response = self
-                .http_post_form("/v1/payment_intents", form, idempotency_key.as_deref())
+                .http_post_form(
+                    sdkwork_open_stripe::PAYMENT_INTENTS_PATH,
+                    form,
+                    idempotency_key.as_deref(),
+                )
                 .await?;
             stripe_operation_outcome(PaymentAdapterOperation::CreatePaymentIntent, response)
         })
@@ -181,7 +185,7 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
                 "payment_intent_id",
             )?;
             let response = self
-                .http_get(&format!("/v1/payment_intents/{payment_intent_id}"))
+                .http_get(&sdkwork_open_stripe::payment_intent_path(&payment_intent_id))
                 .await?;
             stripe_operation_outcome(PaymentAdapterOperation::QueryPaymentIntent, response)
         })
@@ -205,7 +209,7 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
             }
             let response = self
                 .http_post_form(
-                    &format!("/v1/payment_intents/{payment_intent_id}/cancel"),
+                    &sdkwork_open_stripe::cancel_payment_intent_path(&payment_intent_id),
                     form,
                     idempotency_key.as_deref(),
                 )
@@ -244,7 +248,11 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
             append_flat_metadata(&mut form, &request.metadata);
 
             let response = self
-                .http_post_form("/v1/refunds", form, idempotency_key.as_deref())
+                .http_post_form(
+                    sdkwork_open_stripe::REFUNDS_PATH,
+                    form,
+                    idempotency_key.as_deref(),
+                )
                 .await?;
             stripe_operation_outcome(PaymentAdapterOperation::CreateRefund, response)
         })
@@ -261,7 +269,7 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
                     PaymentAdapterOperation::QueryRefund,
                     "refund_id",
                 )?;
-                self.http_get(&format!("/v1/refunds/{refund_id}")).await?
+                self.http_get(&sdkwork_open_stripe::refund_path(&refund_id)).await?
             } else {
                 let payment_intent_id = require_stripe_resource_id(
                     metadata_string(&request.metadata, "payment_intent_id"),
@@ -274,9 +282,8 @@ impl PaymentProviderAdapter for StripePaymentProviderAdapter {
                     "refund_no",
                 )?;
                 let response = self
-                    .http_get(&format!(
-                        "/v1/refunds?payment_intent={}&limit=100",
-                        urlencoding::encode(&payment_intent_id)
+                    .http_get(&sdkwork_open_stripe::refunds_for_payment_intent_path(
+                        &payment_intent_id,
                     ))
                     .await?;
                 stripe_refund_by_merchant_no(response, &refund_no)?
@@ -362,41 +369,21 @@ fn stripe_operation_outcome(
     operation: PaymentAdapterOperation,
     response: Value,
 ) -> ProviderResult<PaymentProviderOperationOutcome> {
-    let native_id = response
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            ProviderError::invalid_response(operation, "Stripe response is missing id")
-        })?;
+    let parsed = sdkwork_open_stripe::parse_operation_response(&response)
+        .map_err(|message| ProviderError::invalid_response(operation, message))?;
     Ok(PaymentProviderOperationOutcome {
         provider_code: STRIPE_PROVIDER_CODE.to_owned(),
-        native_id: Some(native_id),
-        raw_status: response
-            .get("status")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        native_id: Some(parsed.native_id),
+        raw_status: parsed.raw_status,
         payload: response,
     })
 }
 
 fn stripe_refund_by_merchant_no(response: Value, refund_no: &str) -> ProviderResult<Value> {
-    if let Some(refund) = response
-        .get("data")
-        .and_then(Value::as_array)
-        .and_then(|items| {
-            items.iter().find(|item| {
-                item.get("metadata")
-                    .and_then(|metadata| metadata.get("refund_no"))
-                    .and_then(Value::as_str)
-                    == Some(refund_no)
-            })
-        })
-        .cloned()
-    {
-        return Ok(refund);
+    if let Some(refund) = sdkwork_open_stripe::find_refund_by_merchant_no(&response, refund_no) {
+        return Ok(refund.clone());
     }
-    if response.get("has_more").and_then(Value::as_bool) == Some(true) {
+    if sdkwork_open_stripe::response_has_more(&response) {
         return Err(ProviderError::invalid_response(
             PaymentAdapterOperation::QueryRefund,
             "Stripe refund query requires another page before absence can be established",
@@ -459,44 +446,16 @@ fn append_flat_metadata(form: &mut Vec<(String, String)>, metadata: &Value) {
         if key == "idempotency_key" || key.starts_with("stripe_") {
             continue;
         }
-        if let Some(value) = metadata_value_as_string(value) {
-            form.push((format!("metadata[{key}]"), value));
-        }
-    }
-}
-
-fn metadata_value_as_string(value: &Value) -> Option<String> {
-    match value {
-        Value::String(value) => normalized_optional(Some(value.clone())),
-        Value::Number(value) => Some(value.to_string()),
-        Value::Bool(value) => Some(value.to_string()),
-        _ => None,
+        sdkwork_open_stripe::push_metadata_form_value(form, key, value);
     }
 }
 
 fn stripe_refund_reason(reason: Option<&str>) -> Option<&'static str> {
-    match reason.map(str::trim).filter(|value| !value.is_empty()) {
-        Some("duplicate") => Some("duplicate"),
-        Some("fraudulent") => Some("fraudulent"),
-        Some("requested_by_customer" | "customer_requested" | "user_requested") => {
-            Some("requested_by_customer")
-        }
-        Some(_) => Some("requested_by_customer"),
-        None => None,
-    }
+    sdkwork_open_stripe::refund_reason(reason)
 }
 
 fn stripe_cancellation_reason(reason: Option<&str>) -> Option<&'static str> {
-    match reason.map(str::trim).filter(|value| !value.is_empty()) {
-        Some("duplicate") => Some("duplicate"),
-        Some("fraudulent") => Some("fraudulent"),
-        Some("requested_by_customer" | "customer_requested" | "user_requested") => {
-            Some("requested_by_customer")
-        }
-        Some("abandoned") => Some("abandoned"),
-        Some(_) => Some("requested_by_customer"),
-        None => None,
-    }
+    sdkwork_open_stripe::cancellation_reason(reason)
 }
 
 fn find_header<'a>(headers: &'a [(String, String)], header_name: &str) -> Option<&'a str> {
@@ -575,12 +534,7 @@ fn validate_secret_key(secret_key: &str) -> ProviderResult<()> {
 /// the Apple Pay / Google Pay button when the PaymentIntent allows `card` and
 /// the merchant has the wallet enabled in Dashboard.
 fn stripe_payment_method_types_for_key(method_key: &str) -> Option<&'static [&'static str]> {
-    match method_key {
-        "stripe_card" | "stripe_apple_pay" | "stripe_google_pay" => Some(&["card"]),
-        "stripe_alipay" => Some(&["alipay"]),
-        "stripe_wechat_pay" => Some(&["wechat_pay"]),
-        _ => None,
-    }
+    sdkwork_open_stripe::payment_method_types_for_key(method_key)
 }
 
 #[cfg(test)]
