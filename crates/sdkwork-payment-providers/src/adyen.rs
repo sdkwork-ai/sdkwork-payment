@@ -13,10 +13,11 @@
 
 use std::fmt;
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
-use sha2::Sha256;
+use sdkwork_open_adyen::{
+    ADYEN_IDEMPOTENCY_KEY_HEADER, api_key_headers, cancel_path, checkout_base_url, payments_path,
+    refund_path, verify_webhook_hmac,
+};
 
 use crate::adapter::{
     metadata_string, require_non_empty, require_positive_amount, require_url_safe_trade_no,
@@ -32,8 +33,6 @@ use crate::http::ReqwestHttpClient;
 
 pub const ADYEN_PROVIDER_CODE: &str = "adyen";
 
-const ADYEN_TEST_BASE_URL: &str = "https://checkout-test.adyen.com/v71";
-const ADYEN_LIVE_BASE_URL: &str = "https://checkout-live.adyen.com/v71";
 
 pub(crate) fn adyen_capabilities() -> &'static PaymentProviderCapabilities {
     &ADYEN_CAPABILITIES
@@ -116,23 +115,15 @@ impl AdyenPaymentProviderAdapter {
                 ));
             }
         }
-        let base = if config.sandbox {
-            ADYEN_TEST_BASE_URL
-        } else {
-            ADYEN_LIVE_BASE_URL
-        };
+        let base = checkout_base_url(config.sandbox);
         Ok(Self {
             api: ReqwestHttpClient::new(base)?,
             config,
         })
     }
 
-    fn base_url(&self) -> &'static str {
-        if self.config.sandbox {
-            ADYEN_TEST_BASE_URL
-        } else {
-            ADYEN_LIVE_BASE_URL
-        }
+    fn base_url(&self) -> String {
+        checkout_base_url(self.config.sandbox)
     }
 
     async fn send_json(
@@ -152,15 +143,16 @@ impl AdyenPaymentProviderAdapter {
             })?,
             None => Vec::new(),
         };
-        let mut headers = vec![
-            ("x-API-Key".to_owned(), self.config.api_key.trim().to_owned()),
-            ("Accept".to_owned(), "application/json".to_owned()),
-        ];
+        let mut headers = api_key_headers(&self.config.api_key, None);
+        headers.push(("Accept".to_owned(), "application/json".to_owned()));
         if !body.is_empty() {
             headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
         }
         if let Some(idempotency_key) = idempotency_key {
-            headers.push(("Idempotency-Key".to_owned(), idempotency_key.to_owned()));
+            headers.push((
+                ADYEN_IDEMPOTENCY_KEY_HEADER.to_owned(),
+                idempotency_key.to_owned(),
+            ));
         }
         let url = format!("{}{path}", self.base_url());
         let response = self
@@ -227,7 +219,7 @@ impl PaymentProviderAdapter for AdyenPaymentProviderAdapter {
                 .send_json(
                     PaymentAdapterOperation::CreatePaymentIntent,
                     "POST",
-                    "/payments",
+                    payments_path(),
                     Some(body),
                     idempotency_key,
                 )
@@ -277,7 +269,7 @@ impl PaymentProviderAdapter for AdyenPaymentProviderAdapter {
                 .send_json(
                     PaymentAdapterOperation::CancelPaymentIntent,
                     "POST",
-                    &format!("/payments/{payment_reference}/cancels"),
+                    &cancel_path(&payment_reference),
                     Some(body),
                     None,
                 )
@@ -325,7 +317,7 @@ impl PaymentProviderAdapter for AdyenPaymentProviderAdapter {
                 .send_json(
                     PaymentAdapterOperation::CreateRefund,
                     "POST",
-                    &format!("/payments/{payment_reference}/refunds"),
+                    &refund_path(&payment_reference),
                     Some(body),
                     idempotency_key,
                 )
@@ -384,7 +376,7 @@ impl PaymentProviderAdapter for AdyenPaymentProviderAdapter {
             let provider_event_id = items.first().and_then(|item| adyen_event_id(item));
             if items
                 .iter()
-                .any(|item| !adyen_hmac_signature_matches(secret, item))
+                .any(|item| !verify_webhook_hmac(secret, item))
             {
                 return Ok(PaymentWebhookVerificationOutcome {
                     verified: false,
@@ -612,86 +604,6 @@ fn adyen_webhook_status(event_code: &str, success: bool) -> Option<String> {
     Some(status.to_owned())
 }
 
-fn adyen_hmac_escape(value: &str) -> String {
-    value.replace('\\', "\\\\").replace(':', "\\:")
-}
-
-/// The canonical Adyen standard-webhook signing string:
-/// `pspReference:originalReference:merchantAccountCode:merchantReference:amount.value:amount.currency:eventCode:success`.
-fn adyen_hmac_signing_string(item: &Value) -> Option<String> {
-    let psp_reference = item.get("pspReference").and_then(Value::as_str)?;
-    let original_reference = item
-        .get("originalReference")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let merchant_account_code = item.get("merchantAccountCode").and_then(Value::as_str)?;
-    let merchant_reference = item.get("merchantReference").and_then(Value::as_str)?;
-    let amount_value = item
-        .pointer("/amount/value")
-        .and_then(Value::as_i64)?
-        .to_string();
-    let amount_currency = item.pointer("/amount/currency").and_then(Value::as_str)?;
-    let event_code = item.get("eventCode").and_then(Value::as_str)?;
-    let success = item.get("success").and_then(Value::as_str)?;
-    let fields = [
-        psp_reference,
-        original_reference,
-        merchant_account_code,
-        merchant_reference,
-        amount_value.as_str(),
-        amount_currency,
-        event_code,
-        success,
-    ];
-    Some(
-        fields
-            .iter()
-            .map(|field| adyen_hmac_escape(field))
-            .collect::<Vec<_>>()
-            .join(":"),
-    )
-}
-
-fn adyen_hmac_signature_matches(hmac_key_hex: &str, item: &Value) -> bool {
-    let Some(signature) = item
-        .pointer("/additionalData/hmacSignature")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return false;
-    };
-    let Some(payload) = adyen_hmac_signing_string(item) else {
-        return false;
-    };
-    let Some(key) = decode_hex(hmac_key_hex.trim()) else {
-        return false;
-    };
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(&key) else {
-        return false;
-    };
-    mac.update(payload.as_bytes());
-    let expected = mac.finalize().into_bytes();
-    let Ok(provided) = BASE64.decode(signature) else {
-        return false;
-    };
-    provided.as_slice() == expected.as_slice()
-}
-
-fn decode_hex(value: &str) -> Option<Vec<u8>> {
-    if value.is_empty() || value.len() % 2 != 0 {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(value.len() / 2);
-    let raw = value.as_bytes();
-    for index in (0..raw.len()).step_by(2) {
-        let high = (raw[index] as char).to_digit(16)?;
-        let low = (raw[index + 1] as char).to_digit(16)?;
-        bytes.push(((high << 4) | low) as u8);
-    }
-    Some(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -721,11 +633,7 @@ mod tests {
     }
 
     fn sign_item(item: &mut Value, key_hex: &str) {
-        let payload = adyen_hmac_signing_string(item).expect("signing string");
-        let key = decode_hex(key_hex).expect("hex key");
-        let mut mac = Hmac::<Sha256>::new_from_slice(&key).expect("hmac");
-        mac.update(payload.as_bytes());
-        let signature = BASE64.encode(mac.finalize().into_bytes());
+        let signature = sdkwork_open_adyen::hmac_signature(key_hex, item).expect("signature");
         item["additionalData"]["hmacSignature"] = json!(signature);
     }
 
@@ -814,18 +722,18 @@ mod tests {
     fn adyen_webhook_hmac_verifies_and_rejects_tampering() {
         let key_hex = "00112233445566778899aabbccddeeff";
         let mut item = signed_item();
-        assert!(!adyen_hmac_signature_matches(key_hex, &item));
+        assert!(!verify_webhook_hmac(key_hex, &item));
         sign_item(&mut item, key_hex);
-        assert!(adyen_hmac_signature_matches(key_hex, &item));
+        assert!(verify_webhook_hmac(key_hex, &item));
         let mut tampered = item.clone();
         tampered["amount"]["value"] = json!(9999);
-        assert!(!adyen_hmac_signature_matches(key_hex, &tampered));
-        assert!(!adyen_hmac_signature_matches(
+        assert!(!verify_webhook_hmac(key_hex, &tampered));
+        assert!(!verify_webhook_hmac(
             "ffffffffffffffffffffffffffffffff",
             &item
         ));
         // Not a hex key → closed.
-        assert!(!adyen_hmac_signature_matches("not-a-hex-key", &item));
+        assert!(!verify_webhook_hmac("not-a-hex-key", &item));
     }
 
     #[test]

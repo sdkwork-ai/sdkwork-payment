@@ -2742,6 +2742,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdkwork-open-adyen"
+version = "0.4.0"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "hmac 0.12.1",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "sdkwork-open-agora"
 version = "0.4.0"
 dependencies = [
@@ -3123,6 +3134,7 @@ dependencies = [
  "ring",
  "rsa",
  "sdkwork-contract-service",
+ "sdkwork-open-adyen",
  "sdkwork-open-alipay",
  "sdkwork-open-paypal",
  "sdkwork-open-stripe",
