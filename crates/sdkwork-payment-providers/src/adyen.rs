@@ -480,128 +480,47 @@ fn adyen_payment_method(scene: Option<&str>, metadata: &Value) -> ProviderResult
         }
     }
     let scene = scene.unwrap_or_default().trim().to_ascii_lowercase();
-    match scene.as_str() {
-        "adyen_ideal" => Ok(json!({ "type": "ideal" })),
-        other => Err(ProviderError::invalid_request(
+    sdkwork_open_adyen::payment_method_for_scene(&scene).ok_or_else(|| {
+        ProviderError::invalid_request(
             PaymentAdapterOperation::CreatePaymentIntent,
             format!(
-                "Adyen product '{other}' requires the client payment_method_payload in metadata"
+                "Adyen product '{scene}' requires the client payment_method_payload in metadata"
             ),
-        )),
-    }
+        )
+    })
 }
 
 fn adyen_operation_outcome(
     operation: PaymentAdapterOperation,
     mut response: Value,
 ) -> ProviderResult<PaymentProviderOperationOutcome> {
-    if !response.is_object() {
-        return Err(ProviderError::invalid_response(
-            operation,
-            "Adyen response is not a JSON object",
-        ));
-    }
-    let native_id = response
-        .get("pspReference")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-    let raw_status = response
-        .get("resultCode")
-        .or_else(|| response.get("status"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    // Normalize the redirect launch the same way the other adapters do: the
-    // cashier reads `redirect_url` from the outcome payload.
-    let redirect_url = response
-        .pointer("/action/url")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-    if let Some(url) = redirect_url {
+    let parsed = sdkwork_open_adyen::parse_operation_response(&response)
+        .map_err(|message| ProviderError::invalid_response(operation, message))?;
+    if let Some(url) = parsed.redirect_url {
         if let Some(object) = response.as_object_mut() {
             object.insert("redirect_url".to_owned(), json!(url));
         }
     }
     Ok(PaymentProviderOperationOutcome {
         provider_code: ADYEN_PROVIDER_CODE.to_owned(),
-        native_id,
-        raw_status,
+        native_id: parsed.psp_reference,
+        raw_status: parsed.raw_status,
         payload: response,
     })
 }
 
 fn adyen_webhook_items(payload: &Value) -> Vec<&Value> {
-    payload
-        .get("notificationItems")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|entry| entry.get("NotificationRequestItem"))
-                .filter(|item| item.is_object())
-                .collect()
-        })
-        .unwrap_or_default()
+    sdkwork_open_adyen::webhook_items(payload)
 }
 
 fn adyen_event_id(item: &Value) -> Option<String> {
-    let psp_reference = item
-        .get("pspReference")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    let event_code = item
-        .get("eventCode")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    Some(match event_code {
-        Some(event_code) => format!("{event_code}:{psp_reference}"),
-        None => psp_reference.to_owned(),
-    })
+    sdkwork_open_adyen::event_id(item)
 }
 
 /// Adyen standard-webhook event → provider status vocabulary consumed by the
 /// repository `webhook_status` mappings for `adyen`.
 fn adyen_webhook_status(event_code: &str, success: bool) -> Option<String> {
-    let status = match event_code.trim().to_ascii_uppercase().as_str() {
-        "AUTHORISATION" => {
-            if success {
-                "authorised"
-            } else {
-                "refused"
-            }
-        }
-        "CAPTURE" => {
-            if success {
-                "captured"
-            } else {
-                "capture_failed"
-            }
-        }
-        "CAPTURE_FAILED" => "capture_failed",
-        "CANCELLATION" => {
-            if success {
-                "cancelled"
-            } else {
-                "cancellation_failed"
-            }
-        }
-        "CANCELLATION_FAILED" => "cancellation_failed",
-        "REFUND" => {
-            if success {
-                "refund_succeeded"
-            } else {
-                "refund_failed"
-            }
-        }
-        "REFUND_FAILED" => "refund_failed",
-        _ => return None,
-    };
-    Some(status.to_owned())
+    sdkwork_open_adyen::webhook_status(event_code, success).map(str::to_owned)
 }
 
 #[cfg(test)]
