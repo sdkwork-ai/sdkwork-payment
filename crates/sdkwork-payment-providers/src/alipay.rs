@@ -19,10 +19,6 @@ use crate::money::minor_to_decimal_string;
 const ALIPAY_PROVIDER_CODE: &str = "alipay";
 const ALIPAY_GATEWAY_URL: &str = sdkwork_open_alipay::ALIPAY_GATEWAY;
 const ALIPAY_SANDBOX_GATEWAY_URL: &str = sdkwork_open_alipay::ALIPAY_SANDBOX_GATEWAY;
-/// `product_code` discriminator required by `alipay.trade.page.pay`.
-const ALIPAY_FAST_INSTANT_TRADE_PAY: &str = sdkwork_open_alipay::PRODUCT_FAST_INSTANT_TRADE_PAY;
-/// `product_code` discriminator required by `alipay.trade.wap.pay`.
-const ALIPAY_QUICK_WAP_WAY: &str = sdkwork_open_alipay::PRODUCT_QUICK_WAP_WAY;
 
 pub(crate) fn alipay_capabilities() -> &'static PaymentProviderCapabilities {
     &ALIPAY_CAPABILITIES
@@ -478,29 +474,15 @@ fn alipay_operation_outcome(
     operation: PaymentAdapterOperation,
     response: Value,
 ) -> ProviderResult<PaymentProviderOperationOutcome> {
-    let native_id = response
-        .get("trade_no")
-        .and_then(Value::as_str)
-        .or_else(|| response.get("out_trade_no").and_then(Value::as_str))
-        .or_else(|| response.get("notify_id").and_then(Value::as_str))
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            ProviderError::invalid_response(operation, "Alipay response is missing trade id")
-        })?;
-    let raw_status = response
-        .get("refund_status")
-        .or_else(|| response.get("trade_status"))
-        .and_then(Value::as_str)
-        .or_else(|| {
-            (operation != PaymentAdapterOperation::QueryRefund)
-                .then(|| response.get("msg").and_then(Value::as_str))
-                .flatten()
-        })
-        .map(str::to_owned);
+    let parsed = sdkwork_open_alipay::parse_operation_response(
+        &response,
+        operation != PaymentAdapterOperation::QueryRefund,
+    )
+    .map_err(|message| ProviderError::invalid_response(operation, message))?;
     Ok(PaymentProviderOperationOutcome {
         provider_code: ALIPAY_PROVIDER_CODE.to_owned(),
-        native_id: Some(native_id),
-        raw_status,
+        native_id: Some(parsed.native_id),
+        raw_status: parsed.raw_status,
         payload: response,
     })
 }
@@ -625,64 +607,25 @@ fn build_alipay_biz_content(
     metadata: &Value,
     expires_at: Option<&str>,
 ) -> ProviderResult<Value> {
-    let mut biz_content = json!({
-        "out_trade_no": out_trade_no,
-        "total_amount": minor_to_decimal_string(amount_minor),
-        "subject": subject,
-    });
-    if let Some(tenant_id) = tenant_id {
-        biz_content["passback_params"] = json!(format!("tenant_id={tenant_id}"));
-    }
-    if let Some(notify_url) = notify_url {
-        biz_content["notify_url"] = json!(notify_url);
-    }
-    if let Some(timeout_express) = alipay_timeout_express(expires_at)? {
-        biz_content["timeout_express"] = json!(timeout_express);
-    }
-    match method_key {
-        // `alipay` is the legacy alias of the scan-to-pay product.
-        "alipay" | "alipay_qr" => {
-            // 当面付 precreate — returns qr_code url
-        }
-        "alipay_pc" => {
-            // PC 网站支付 — page.pay returns form HTML. Alipay requires the
-            // product discriminator on this call; without it the gateway
-            // rejects the request outright.
-            biz_content["product_code"] = json!(ALIPAY_FAST_INSTANT_TRADE_PAY);
-            if let Some(return_url) = metadata_string(metadata, "return_url") {
-                biz_content["return_url"] = json!(return_url);
-            }
-        }
-        "alipay_wap" => {
-            // 手机网站支付 — wap.pay returns redirect URL / form HTML.
-            biz_content["product_code"] = json!(ALIPAY_QUICK_WAP_WAY);
-            if let Some(return_url) = metadata_string(metadata, "return_url") {
-                biz_content["return_url"] = json!(return_url);
-            }
-        }
-        "alipay_app" => {
-            // App 支付 — app.pay returns signed pay string
-        }
-        "alipay_jsapi" => {
-            // JSAPI — trade.create returns trade_no; requires buyer_openid
-            let buyer_id = metadata_string(metadata, "buyer_id")
-                .or_else(|| metadata_string(metadata, "buyer_open_id"))
-                .ok_or_else(|| {
-                    ProviderError::invalid_request(
-                        PaymentAdapterOperation::CreatePaymentIntent,
-                        "alipay_jsapi requires metadata.buyer_id (buyer's openid)",
-                    )
-                })?;
-            biz_content["buyer_id"] = json!(buyer_id);
-        }
-        _ => {
-            return Err(ProviderError::invalid_request(
-                PaymentAdapterOperation::CreatePaymentIntent,
-                format!("unsupported alipay method_key: {method_key}"),
-            ));
-        }
-    }
-    Ok(biz_content)
+    let total_amount = minor_to_decimal_string(amount_minor);
+    let timeout_express = alipay_timeout_express(expires_at)?;
+    let return_url = metadata_string(metadata, "return_url");
+    let buyer_id =
+        metadata_string(metadata, "buyer_id").or_else(|| metadata_string(metadata, "buyer_open_id"));
+    sdkwork_open_alipay::build_trade_biz_content(&sdkwork_open_alipay::AlipayTradeBizContent {
+        method_key,
+        out_trade_no,
+        total_amount: &total_amount,
+        subject,
+        tenant_id,
+        notify_url,
+        return_url,
+        buyer_id,
+        timeout_express: timeout_express.as_deref(),
+    })
+    .map_err(|message| {
+        ProviderError::invalid_request(PaymentAdapterOperation::CreatePaymentIntent, message)
+    })
 }
 
 /// Extracts the Alipay cashier form (`<form ...>...</form>`) and its action
@@ -700,31 +643,9 @@ fn decode_html_entities(value: &str) -> String {
 }
 
 fn alipay_timeout_express(expires_at: Option<&str>) -> ProviderResult<Option<String>> {
-    let Some(expires_at) = expires_at.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(None);
-    };
-    let expires_at = chrono::DateTime::parse_from_rfc3339(expires_at).map_err(|_| {
-        ProviderError::invalid_request(
-            PaymentAdapterOperation::CreatePaymentIntent,
-            "expires_at must be an RFC3339 timestamp",
-        )
-    })?;
-    let remaining_seconds =
-        (expires_at.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_seconds();
-    if remaining_seconds <= 0 {
-        return Err(ProviderError::invalid_request(
-            PaymentAdapterOperation::CreatePaymentIntent,
-            "expires_at must be in the future",
-        ));
-    }
-    if remaining_seconds < 60 {
-        return Err(ProviderError::invalid_request(
-            PaymentAdapterOperation::CreatePaymentIntent,
-            "expires_at must be at least one minute in the future",
-        ));
-    }
-    let minutes = remaining_seconds / 60;
-    Ok(Some(format!("{minutes}m")))
+    sdkwork_open_alipay::timeout_express_until(expires_at, chrono::Utc::now()).map_err(|message| {
+        ProviderError::invalid_request(PaymentAdapterOperation::CreatePaymentIntent, message)
+    })
 }
 
 /// Maps a method_key to the Alipay OpenAPI method name and the response field
